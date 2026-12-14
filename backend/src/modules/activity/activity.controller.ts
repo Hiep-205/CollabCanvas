@@ -13,7 +13,9 @@ export class ActivityController {
     @Param('workspaceId', new ParseUUIDPipe({ version: '4' })) workspaceId: string,
     @Query('page') page?: string,
     @Query('taskId') taskId?: string,
+    @Query('actorId') actorId?: string,
+    @Query('action') action?: string,
   ) {
-    return this.activity.list(request.currentUser.id, workspaceId, page, taskId);
+    return this.activity.list(request.currentUser.id, workspaceId, page, taskId, actorId, action);
   }
 }

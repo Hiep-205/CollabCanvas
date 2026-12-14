@@ -1,27 +1,35 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { ApiError } from '../../app/api';
-import { fromSnapshot, getCanvas, saveCanvas, toSnapshot } from './api';
+import { fromSnapshot, getCanvas, saveCanvas, serializeCanvas, toSnapshot } from './api';
+import type { CanvasSnapshot } from './api';
 import type { CanvasEdge, CanvasNode } from './model';
 
 type Setter<T> = Dispatch<SetStateAction<T>>;
 type CanvasError = 'load' | 'save' | 'network' | 'conflict' | null;
 
-export function useCanvasSync(workspaceId: string, userId: string, nodes: CanvasNode[], edges: CanvasEdge[], setNodes: Setter<CanvasNode[]>, setEdges: Setter<CanvasEdge[]>, canEdit: boolean) {
+export function useCanvasSync(workspaceId: string, userId: string, nodes: CanvasNode[], edges: CanvasEdge[], setNodes: Setter<CanvasNode[]>, setEdges: Setter<CanvasEdge[]>, canEdit: boolean, onReplace: () => void) {
   const [version, setVersion] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const [state, setState] = useState<'saved' | 'saving' | 'error'>('saving');
   const [error, setError] = useState<CanvasError>(null);
+  const [hasReadOnlyDraft, setHasReadOnlyDraft] = useState(false);
   const savedRef = useRef('');
   const latestRef = useRef('');
   const busyRef = useRef(false);
   const loadRequestRef = useRef(0);
   const foregroundLoadRef = useRef(false);
+  const permissionEpoch = useRef(0);
   const draftKey = `collabcanvas.canvas-draft.${userId}.${workspaceId}`;
 
   useLayoutEffect(() => {
-    latestRef.current = JSON.stringify(toSnapshot('0', nodes, edges));
+    latestRef.current = serializeCanvas(nodes, edges);
   }, [nodes, edges]);
+
+  useLayoutEffect(() => () => {
+    permissionEpoch.current += 1;
+    busyRef.current = false;
+  }, [canEdit]);
 
   const load = useCallback(async (mode: 'restore' | 'discard' | 'refresh') => {
     const background = mode === 'refresh';
@@ -38,21 +46,27 @@ export function useCanvasSync(workspaceId: string, userId: string, nodes: Canvas
       if (request !== loadRequestRef.current) return;
       if (background && (hasLocalChanges() || savedRef.current !== savedAtStart)) return;
       const current = fromSnapshot(snapshot);
-      const base = JSON.stringify(toSnapshot('0', current.nodes, current.edges));
+      setHasReadOnlyDraft(!canEdit && window.sessionStorage.getItem(draftKey) !== null);
+      const base = serializeCanvas(current.nodes, current.edges);
+      if (!background || base !== savedRef.current) onReplace();
       savedRef.current = base;
       let restored = current;
       let restoredVersion = snapshot.version;
       let conflict = false;
-      if (mode === 'discard') window.sessionStorage.removeItem(draftKey);
+      if (mode === 'discard' && canEdit) window.sessionStorage.removeItem(draftKey);
       if (mode === 'restore' && canEdit) {
         const raw = window.sessionStorage.getItem(draftKey);
         if (raw) {
           try {
             const draft = JSON.parse(raw) as { version: string; nodes: CanvasNode[]; edges: CanvasEdge[] };
             if (typeof draft.version === 'string' && Array.isArray(draft.nodes) && Array.isArray(draft.edges)) {
-              restored = draft;
-              restoredVersion = draft.version;
-              conflict = draft.version !== snapshot.version;
+              if (serializeCanvas(draft.nodes, draft.edges) === base) {
+                window.sessionStorage.removeItem(draftKey);
+              } else {
+                restored = draft;
+                restoredVersion = draft.version;
+                conflict = draft.version !== snapshot.version;
+              }
             } else window.sessionStorage.removeItem(draftKey);
           } catch { window.sessionStorage.removeItem(draftKey); }
         }
@@ -73,10 +87,24 @@ export function useCanvasSync(workspaceId: string, userId: string, nodes: Canvas
         setLoading(false);
       }
     }
-  }, [workspaceId, draftKey, setNodes, setEdges, canEdit]);
+  }, [workspaceId, draftKey, setNodes, setEdges, canEdit, onReplace]);
 
   const reload = useCallback((discardDraft = false) => load(discardDraft ? 'discard' : 'restore'), [load]);
   const refresh = useCallback(() => load('refresh'), [load]);
+
+  const applyServerSnapshot = useCallback((snapshot: CanvasSnapshot) => {
+    const next = fromSnapshot(snapshot);
+    const serialized = serializeCanvas(next.nodes, next.edges);
+    savedRef.current = serialized;
+    latestRef.current = serialized;
+    window.sessionStorage.removeItem(draftKey);
+    onReplace();
+    setNodes(next.nodes);
+    setEdges(next.edges);
+    setVersion(snapshot.version);
+    setError(null);
+    setState('saved');
+  }, [draftKey, onReplace, setEdges, setNodes]);
 
   useEffect(() => {
     let active = true;
@@ -96,39 +124,50 @@ export function useCanvasSync(workspaceId: string, userId: string, nodes: Canvas
   }, []);
 
   useEffect(() => {
-    if (!version || loading) return;
+    if (!version || loading || !canEdit) return;
     const serialized = latestRef.current;
-    if (serialized === savedRef.current) {
-      if (!error && !busyRef.current) {
+    if (serialized === savedRef.current && !busyRef.current) {
+      if (!error) {
         window.sessionStorage.removeItem(draftKey);
         const timer = window.setTimeout(() => setState('saved'), 0);
         return () => window.clearTimeout(timer);
       }
       return;
     }
-    if (!canEdit) return;
     window.sessionStorage.setItem(draftKey, JSON.stringify({ version, nodes, edges }));
     if (error || busyRef.current) return;
+    const epoch = permissionEpoch.current;
     const stateTimer = window.setTimeout(() => setState('saving'), 0);
     const timer = window.setTimeout(async () => {
+      if (epoch !== permissionEpoch.current) return;
       busyRef.current = true;
       try {
-        const result = await saveCanvas(workspaceId, toSnapshot(version, nodes, edges));
+        const result = await saveCanvas(workspaceId, toSnapshot(version, nodes, edges)).catch(async (cause) => {
+          if (!(cause instanceof ApiError) || cause.status !== 409 || epoch !== permissionEpoch.current) throw cause;
+          const remote = await getCanvas(workspaceId).catch(() => null);
+          if (remote) {
+            const current = fromSnapshot(remote);
+            if (serializeCanvas(current.nodes, current.edges) === serialized) return remote;
+          }
+          throw cause;
+        });
+        if (epoch !== permissionEpoch.current) return;
         savedRef.current = serialized;
         setVersion(result.version);
         if (latestRef.current === serialized) window.sessionStorage.removeItem(draftKey);
         setError(null);
-        setState('saved');
+        setState(latestRef.current === serialized ? 'saved' : 'saving');
       } catch (cause) {
+        if (epoch !== permissionEpoch.current) return;
         const status = cause instanceof ApiError ? cause.status : undefined;
         if (status === 409) setError('conflict');
         else if (status === 0) setError('network');
         else setError('save');
         setState('error');
-      } finally { busyRef.current = false; }
+      } finally { if (epoch === permissionEpoch.current) busyRef.current = false; }
     }, 650);
     return () => { window.clearTimeout(stateTimer); window.clearTimeout(timer); };
   }, [workspaceId, draftKey, nodes, edges, version, loading, canEdit, error]);
 
-  return { loading, state, error, version, retry: () => setError(null), reload, refresh };
+  return { loading, state, error, version, hasReadOnlyDraft, retry: () => setError(null), reload, refresh, applyServerSnapshot };
 }

@@ -10,7 +10,9 @@
     "lint": "eslint src",
     "prisma:validate": "prisma validate",
     "prisma:generate": "prisma generate",
+    "seed:demo": "node scripts/seed-demo-scenario.mjs",
     "test:auth": "node scripts/smoke-auth.mjs",
+    "test:auth:lifecycle": "node scripts/smoke-auth-lifecycle.mjs",
     "test:workspaces": "node scripts/smoke-workspaces.mjs",
     "test:tasks": "node scripts/smoke-tasks.mjs",
     "test:checklist": "node scripts/smoke-checklist.mjs",
@@ -18,10 +20,12 @@
     "test:dashboard": "node scripts/smoke-dashboard.mjs",
     "test:canvas": "node scripts/smoke-canvas.mjs",
     "test:trash": "node scripts/smoke-trash.mjs",
+    "test:attachments": "node scripts/smoke-attachments.mjs",
     "test:comments": "node scripts/smoke-comments.mjs",
     "test:realtime": "node scripts/smoke-realtime.mjs",
     "test:realtime-invalidation": "node scripts/smoke-realtime-invalidation.mjs",
-    "test:realtime:invalidation": "node scripts/smoke-realtime-invalidation.mjs"
+    "test:realtime:invalidation": "node scripts/smoke-realtime-invalidation.mjs",
+    "test:load": "node scripts/smoke-load.mjs"
   },
   "dependencies": {
     "@nestjs/common": "^11.2.6",

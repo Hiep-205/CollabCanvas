@@ -74,7 +74,8 @@ try {
   assert.equal((await put(`/workspaces/${other}/canvas`, outsider.cookie, { version: '1', nodes: [foreignNode], edges: [] })).status, 200);
   assert.equal((await put(path, owner.cookie, { version: '1', nodes: [node(foreignNode.id, taskA.id)], edges: [] })).status, 400);
   assert.equal((await put(path, owner.cookie, { ...snapshot, edges: [...snapshot.edges, { source: taskNodeB.id, target: taskNodeA.id, kind: 'dependency' }] })).status, 400);
-  assert.equal((await put(path, owner.cookie, { ...snapshot, nodes: [{ ...note, text: 'x'.repeat(17000) }] })).status, 413);
+  assert.equal((await put(path, owner.cookie, { ...snapshot, nodes: [{ ...note, text: 'x'.repeat(10001) }] })).status, 400);
+  assert.equal((await put(path, owner.cookie, { ...snapshot, nodes: [{ ...note, text: 'x'.repeat(1_100_000) }] })).status, 413);
   const savedResponse = await put(path, owner.cookie, snapshot);
   assert.equal(savedResponse.status, 200, await savedResponse.text());
   const saved = await (await get(path, viewer.cookie)).json();
@@ -90,11 +91,118 @@ try {
   assert.equal(final.nodes.find((item) => item.id === note.id).taskId, taskA.id);
   assert.equal((await put(path, owner.cookie, { version: '3', nodes: [taskNodeA, taskNodeB], edges: [] })).status, 409);
   const [concurrentA, concurrentB] = await Promise.all([
-    put(path, owner.cookie, { version: '3', nodes: moved.nodes, edges: moved.edges }),
-    put(path, editor.cookie, { version: '3', nodes: moved.nodes, edges: moved.edges }),
+    put(path, owner.cookie, { ...final, nodes: final.nodes.map((item) => item.id === note.id ? { ...item, text: 'Owner edit' } : item) }),
+    put(path, editor.cookie, { ...final, nodes: final.nodes.map((item) => item.id === note.id ? { ...item, text: 'Editor edit' } : item) }),
   ]);
   assert.deepEqual([concurrentA.status, concurrentB.status].sort(), [200, 409]);
-  assert.equal((await get(path, owner.cookie)).status, 200);
+  const winner = await (await get(path, owner.cookie)).json();
+  assert.equal(winner.version, '4');
+  assert.equal(winner.nodes.find((item) => item.id === note.id).text, concurrentA.ok ? 'Owner edit' : 'Editor edit');
+  const largeNotes = Array.from({ length: 6 }, (_, index) => ({
+    id: randomUUID(),
+    type: 'note',
+    taskId: null,
+    text: `Ghi chú dài ${index + 1}: ` + 'á'.repeat(4000),
+    color: 'yellow',
+    x: index * 40,
+    y: 40,
+    hidden: false,
+  }));
+  const largeResponse = await put(path, owner.cookie, {
+    version: winner.version,
+    nodes: [...winner.nodes, ...largeNotes],
+    edges: winner.edges,
+  });
+  assert.equal(largeResponse.status, 200, await largeResponse.text());
+  const savedLarge = await (await get(path, owner.cookie)).json();
+  assert.equal(savedLarge.version, '5');
+  assert.equal(savedLarge.nodes.length, winner.nodes.length + largeNotes.length);
+
+  // Verify Spatial Frame nodes: creation, dimension bounds, disallow edges, and clean removal
+  const frameNode = {
+    id: randomUUID(),
+    type: 'frame',
+    taskId: null,
+    text: 'Sprint Architecture Frame',
+    color: 'blue',
+    x: -40,
+    y: -40,
+    width: 640,
+    height: 420,
+    hidden: false,
+  };
+  assert.equal((await put(path, owner.cookie, { version: savedLarge.version, nodes: [...savedLarge.nodes, { ...frameNode, width: 80 }], edges: savedLarge.edges })).status, 400);
+  assert.equal(
+    (await put(path, owner.cookie, {
+      version: savedLarge.version,
+      nodes: [...savedLarge.nodes, frameNode],
+      edges: [...savedLarge.edges, { source: frameNode.id, target: taskNodeA.id, kind: 'association' }],
+    })).status,
+    400,
+  );
+  const frameSaved = await put(path, owner.cookie, {
+    version: savedLarge.version,
+    nodes: [...savedLarge.nodes, frameNode],
+    edges: savedLarge.edges,
+  });
+  assert.equal(frameSaved.status, 200, await frameSaved.clone().text());
+  const withFrame = await frameSaved.json();
+  const persistedFrame = withFrame.nodes.find((item) => item.id === frameNode.id);
+  assert.equal(persistedFrame.width, 640);
+  assert.equal(persistedFrame.height, 420);
+  assert.equal(persistedFrame.color, 'blue');
+  // Removing frame directly succeeds without trash guard
+  const withoutFrame = await put(path, owner.cookie, {
+    version: withFrame.version,
+    nodes: withFrame.nodes.filter((item) => item.id !== frameNode.id),
+    edges: withFrame.edges,
+  });
+  assert.equal(withoutFrame.status, 200);
+  const afterFrameRemoved = await withoutFrame.json();
+
+  // Verify atomic Note -> Task promotion
+  const standaloneNote = { id: randomUUID(), type: 'note', taskId: null, text: 'Atomic idea title\nMore details', color: 'green', x: 120, y: 240, hidden: false };
+  const withStandaloneRes = await put(path, owner.cookie, {
+    version: afterFrameRemoved.version,
+    nodes: [...afterFrameRemoved.nodes, standaloneNote],
+    edges: afterFrameRemoved.edges,
+  });
+  assert.equal(withStandaloneRes.status, 200);
+  const withStandalone = await withStandaloneRes.json();
+
+  assert.equal((await post(`${path}/notes/${standaloneNote.id}/promote-to-task`, viewer.cookie, { version: withStandalone.version })).status, 403);
+  assert.equal((await post(`${path}/notes/${standaloneNote.id}/promote-to-task`, owner.cookie, { version: '1' })).status, 409);
+
+  const promotedRes = await post(`${path}/notes/${standaloneNote.id}/promote-to-task`, owner.cookie, {
+    version: withStandalone.version,
+    title: 'Atomic idea title',
+  });
+  assert.equal(promotedRes.status, 201, await promotedRes.clone().text());
+  const promoted = await promotedRes.json();
+  assert.equal(promoted.task.title, 'Atomic idea title');
+  assert.equal(promoted.snapshot.nodes.find((n) => n.id === standaloneNote.id).taskId, promoted.task.id);
+  assert.ok(promoted.snapshot.nodes.find((n) => n.id === promoted.taskNodeId && n.type === 'task' && n.taskId === promoted.task.id));
+  assert.ok(promoted.snapshot.edges.some((e) => e.kind === 'association' && ((e.source === standaloneNote.id && e.target === promoted.taskNodeId) || (e.target === standaloneNote.id && e.source === promoted.taskNodeId))));
+  // Second promote on same note returns 409 Conflict
+  assert.equal((await post(`${path}/notes/${standaloneNote.id}/promote-to-task`, owner.cookie, { version: promoted.snapshot.version })).status, 409);
+
+  // Verify Canvas Snapshot History & Restore (Owner only)
+  assert.equal((await get(`${path}/history`, editor.cookie)).status, 403);
+  assert.equal((await get(`${path}/history`, viewer.cookie)).status, 403);
+  const historyRes = await get(`${path}/history`, owner.cookie);
+  assert.equal(historyRes.status, 200);
+  const history = await historyRes.json();
+  assert.ok(history.items.length >= 3);
+  const targetSnapshot = history.items.find((item) => item.version === String(Number(withFrame.version)));
+  assert.ok(targetSnapshot, 'Expected snapshot for frame version');
+
+  assert.equal((await post(`${path}/history/${targetSnapshot.id}/restore`, editor.cookie, {})).status, 403);
+  const restoredRes = await post(`${path}/history/${targetSnapshot.id}/restore`, owner.cookie, { version: promoted.snapshot.version });
+  assert.equal(restoredRes.status, 200, await restoredRes.clone().text());
+  const restored = await restoredRes.json();
+  assert.equal(restored.version, String(Number(promoted.snapshot.version) + 1));
+  assert.ok(restored.nodes.some((n) => n.id === frameNode.id), 'Frame should be restored');
+
   console.log('Canvas smoke passed against collabcanvas_test');
 } finally {
   if (connected) {

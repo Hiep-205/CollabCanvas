@@ -39,6 +39,7 @@ function taskResult(task: {
   created_at: Date;
   updated_at: Date;
   task_assignees?: { user_id: string }[];
+  task_labels?: { label_id: string }[];
   task_checklist_items?: { id: string; title: string; is_done: boolean; sort_order: number }[];
 }) {
   return {
@@ -57,6 +58,7 @@ function taskResult(task: {
     createdAt: task.created_at,
     updatedAt: task.updated_at,
     assigneeIds: task.task_assignees?.map((item) => item.user_id) ?? [],
+    labelIds: task.task_labels?.map((item) => item.label_id) ?? [],
     checklist: task.task_checklist_items?.map((item) => ({ id: item.id, title: item.title, isDone: item.is_done, sortOrder: item.sort_order })) ?? [],
   };
 }
@@ -168,11 +170,19 @@ export class TasksService {
     if (!('title' in input)) throw new BadRequestException('Title is required');
     const changes = parseChanges(input);
     const task = await this.prisma.$transaction(async (tx) => {
+      let sortOrder = changes.sort_order;
+      if (sortOrder === undefined) {
+        const latest = await tx.tasks.aggregate({
+          where: { workspace_id: workspaceId },
+          _max: { sort_order: true },
+        });
+        sortOrder = (latest._max.sort_order ?? 0n) + 1000n;
+      }
       const created = await tx.tasks.create({ data: {
         workspace_id: workspaceId, title: changes.title!, description: changes.description ?? null,
         blocked_reason: changes.blocked_reason ?? null, status: changes.status ?? 'todo',
         priority: changes.priority ?? 'normal', due_at: changes.due_at ?? null,
-        sort_order: changes.sort_order ?? 0n, created_by_user_id: userId,
+        sort_order: sortOrder, created_by_user_id: userId,
       } });
       await recordActivity(tx, { workspaceId, actorUserId: userId, taskId: created.id, taskTitle: created.title, action: 'task_created', toStatus: created.status });
       return created;
@@ -182,13 +192,14 @@ export class TasksService {
     return result;
   }
 
-  async list(userId: string, workspaceId: string, statusInput?: string, pageInput?: string, queryInput?: string, priorityInput?: string, dueInput?: string, assigneeInput?: string) {
+  async list(userId: string, workspaceId: string, statusInput?: string, pageInput?: string, queryInput?: string, priorityInput?: string, dueInput?: string, assigneeInput?: string, labelInput?: string) {
     await this.membership(userId, workspaceId, false);
     if (statusInput !== undefined && !STATUSES.includes(statusInput as TaskStatus)) throw new BadRequestException('Invalid status');
     if (priorityInput !== undefined && !PRIORITIES.includes(priorityInput as TaskPriority)) throw new BadRequestException('Invalid priority');
     if (queryInput !== undefined && (typeof queryInput !== 'string' || queryInput.trim().length > 100)) throw new BadRequestException('Invalid query');
     if (dueInput !== undefined && !['overdue', 'today', 'upcoming', 'none'].includes(dueInput)) throw new BadRequestException('Invalid due filter');
     if (assigneeInput !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(assigneeInput)) throw new BadRequestException('Invalid assignee');
+    if (labelInput !== undefined && !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(labelInput)) throw new BadRequestException('Invalid label');
     const page = parsePage(pageInput);
     const now = new Date();
     const todayStart = new Date(now);
@@ -196,20 +207,27 @@ export class TasksService {
     const tomorrowStart = new Date(todayStart);
     tomorrowStart.setDate(tomorrowStart.getDate() + 1);
     const dueWhere = dueInput === 'overdue' ? { lt: now } : dueInput === 'today' ? { gte: todayStart, lt: tomorrowStart } : dueInput === 'upcoming' ? { gte: tomorrowStart } : undefined;
+    const statusWhere =
+      dueInput === 'overdue'
+        ? statusInput === 'done'
+          ? { in: [] as string[] }
+          : (statusInput ?? { not: 'done' })
+        : statusInput;
     const tasks = await this.prisma.tasks.findMany({
       where: {
         workspace_id: workspaceId,
         deleted_at: null,
-        status: statusInput,
+        status: statusWhere,
         priority: priorityInput,
         ...(assigneeInput ? { task_assignees: { some: { user_id: assigneeInput } } } : {}),
+        ...(labelInput ? { task_labels: { some: { label_id: labelInput } } } : {}),
         ...(queryInput?.trim() ? { OR: [{ title: { contains: queryInput.trim(), mode: 'insensitive' as const } }, { description: { contains: queryInput.trim(), mode: 'insensitive' as const } }] } : {}),
         ...(dueInput === 'none' ? { due_at: null } : dueWhere ? { due_at: dueWhere } : {}),
       },
       orderBy: [{ sort_order: 'asc' }, { id: 'asc' }],
       skip: (page - 1) * PAGE_SIZE,
       take: PAGE_SIZE + 1,
-      include: { task_assignees: { select: { user_id: true } }, task_checklist_items: { select: { id: true, title: true, is_done: true, sort_order: true }, orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }] } },
+      include: { task_assignees: { select: { user_id: true } }, task_labels: { select: { label_id: true }, orderBy: [{ created_at: 'asc' }, { label_id: 'asc' }] }, task_checklist_items: { select: { id: true, title: true, is_done: true, sort_order: true }, orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }] } },
     });
     return {
       items: tasks.slice(0, PAGE_SIZE).map(taskResult),
@@ -219,7 +237,7 @@ export class TasksService {
 
   async findOne(userId: string, workspaceId: string, taskId: string) {
     await this.membership(userId, workspaceId, false);
-    const task = await this.prisma.tasks.findFirst({ where: { id: taskId, workspace_id: workspaceId, deleted_at: null }, include: { task_assignees: { select: { user_id: true } }, task_checklist_items: { select: { id: true, title: true, is_done: true, sort_order: true }, orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }] } } });
+    const task = await this.prisma.tasks.findFirst({ where: { id: taskId, workspace_id: workspaceId, deleted_at: null }, include: { task_assignees: { select: { user_id: true } }, task_labels: { select: { label_id: true }, orderBy: [{ created_at: 'asc' }, { label_id: 'asc' }] }, task_checklist_items: { select: { id: true, title: true, is_done: true, sort_order: true }, orderBy: [{ sort_order: 'asc' }, { created_at: 'asc' }, { id: 'asc' }] } } });
     if (!task) throw new NotFoundException('Task not found');
     return taskResult(task);
   }
@@ -268,9 +286,12 @@ export class TasksService {
     if (!Array.isArray(userIds) || userIds.length > 20 || userIds.some((id) => typeof id !== 'string' || !/^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id)) || new Set(userIds).size !== userIds.length) {
       throw new BadRequestException('Invalid assignees');
     }
+    let notifyUserIds: string[] = [];
+    let notifyTaskTitle = '';
     await this.prisma.$transaction(async (tx) => {
       const task = await tx.tasks.findFirst({ where: { id: taskId, workspace_id: workspaceId, deleted_at: null }, select: { title: true } });
       if (!task) throw new NotFoundException('Task not found');
+      notifyTaskTitle = task.title;
       const members = await tx.workspace_members.findMany({ where: { workspace_id: workspaceId, user_id: { in: userIds }, role: { in: ['owner', 'editor'] } }, select: { user_id: true } });
       if (members.length !== userIds.length) throw new BadRequestException('Assignees must be editable workspace members');
       const updated = await tx.tasks.updateMany({ where: { id: taskId, workspace_id: workspaceId, deleted_at: null, version }, data: { version: { increment: 1 }, updated_at: new Date(), updated_by_user_id: userId } });
@@ -279,9 +300,106 @@ export class TasksService {
         if (!exists) throw new NotFoundException('Task not found');
         throw new ConflictException('Task has changed; reload before saving');
       }
-      await tx.task_assignees.deleteMany({ where: { workspace_id: workspaceId, task_id: taskId } });
-      if (userIds.length) await tx.task_assignees.createMany({ data: userIds.map((assignedId) => ({ workspace_id: workspaceId, task_id: taskId, user_id: assignedId, assigned_by_user_id: userId })) });
+      const previous = await tx.task_assignees.findMany({ where: { workspace_id: workspaceId, task_id: taskId }, select: { user_id: true } });
+      const existingIds = new Set(previous.map((item) => item.user_id));
+      const added = userIds.filter((id) => !existingIds.has(id));
+      await tx.task_assignees.deleteMany({ where: { workspace_id: workspaceId, task_id: taskId, user_id: { notIn: userIds } } });
+      if (added.length) {
+        const data = added.map((id) => ({ workspace_id: workspaceId, task_id: taskId, user_id: id }));
+        await tx.task_assignees.createMany({ data: data.map((item) => ({ ...item, assigned_by_user_id: userId })) });
+        const notifyRows = data.filter((item) => item.user_id !== userId);
+        if (notifyRows.length) {
+          await tx.task_assignment_notifications.createMany({ data: notifyRows });
+          notifyUserIds = notifyRows.map((item) => item.user_id);
+        }
+      }
       await recordActivity(tx, { workspaceId, actorUserId: userId, taskId, taskTitle: task.title, action: 'task_assignees_changed' });
+    });
+    this.workspaceGateway.broadcastTaskMutated(workspaceId, taskId, 'updated', userId);
+    for (const assigneeId of notifyUserIds) {
+      this.workspaceGateway.sendAssignmentNotification(assigneeId, {
+        workspaceId,
+        taskId,
+        taskTitle: notifyTaskTitle,
+      });
+    }
+    return this.findOne(userId, workspaceId, taskId);
+  }
+
+  async replaceLabels(userId: string, workspaceId: string, taskId: string, body: unknown) {
+    await this.membership(userId, workspaceId, true);
+    const input = parseBody(body, ['version', 'labelIds']);
+    const version = parsePositiveBigint(input.version, 'version', false);
+    const labelIds = input.labelIds;
+    if (
+      !Array.isArray(labelIds) ||
+      labelIds.length > 12 ||
+      labelIds.some(
+        (id) =>
+          typeof id !== 'string' ||
+          !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id),
+      ) ||
+      new Set(labelIds).size !== labelIds.length
+    ) {
+      throw new BadRequestException('Invalid labelIds');
+    }
+    await this.prisma.$transaction(async (tx) => {
+      const task = await tx.tasks.findFirst({
+        where: { id: taskId, workspace_id: workspaceId, deleted_at: null },
+        select: { title: true },
+      });
+      if (!task) throw new NotFoundException('Task not found');
+      if (labelIds.length > 0) {
+        const validLabels = await tx.workspace_labels.count({
+          where: { workspace_id: workspaceId, id: { in: labelIds } },
+        });
+        if (validLabels !== labelIds.length) {
+          throw new BadRequestException('Labels must belong to workspace');
+        }
+      }
+      const updated = await tx.tasks.updateMany({
+        where: { id: taskId, workspace_id: workspaceId, deleted_at: null, version },
+        data: { version: { increment: 1 }, updated_at: new Date(), updated_by_user_id: userId },
+      });
+      if (updated.count === 0) {
+        const exists = await tx.tasks.findFirst({
+          where: { id: taskId, workspace_id: workspaceId, deleted_at: null },
+          select: { id: true },
+        });
+        if (!exists) throw new NotFoundException('Task not found');
+        throw new ConflictException('Task has changed; reload before saving');
+      }
+      await tx.task_labels.deleteMany({
+        where: {
+          workspace_id: workspaceId,
+          task_id: taskId,
+          ...(labelIds.length > 0 ? { label_id: { notIn: labelIds } } : {}),
+        },
+      });
+      if (labelIds.length > 0) {
+        const existing = await tx.task_labels.findMany({
+          where: { workspace_id: workspaceId, task_id: taskId },
+          select: { label_id: true },
+        });
+        const existingIds = new Set(existing.map((row) => row.label_id));
+        const added = labelIds.filter((id) => !existingIds.has(id));
+        if (added.length > 0) {
+          await tx.task_labels.createMany({
+            data: added.map((id) => ({
+              workspace_id: workspaceId,
+              task_id: taskId,
+              label_id: id,
+            })),
+          });
+        }
+      }
+      await recordActivity(tx, {
+        workspaceId,
+        actorUserId: userId,
+        taskId,
+        taskTitle: task.title,
+        action: 'task_labels_changed',
+      });
     });
     this.workspaceGateway.broadcastTaskMutated(workspaceId, taskId, 'updated', userId);
     return this.findOne(userId, workspaceId, taskId);

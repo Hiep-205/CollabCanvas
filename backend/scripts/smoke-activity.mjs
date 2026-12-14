@@ -86,6 +86,22 @@ try {
   assert.equal(firstPage.nextPage, 2);
   const secondPage = await (await request('GET', `${activityPath}?page=2`, owner.cookie, null)).json();
   assert.equal(secondPage.items.length, 1);
+
+  // Verify actorId & action filters + expanded comment_created & task_labels_changed events
+  assert.equal((await request('GET', `${activityPath}?actorId=bad`, owner.cookie, null)).status, 400);
+  assert.equal((await request('GET', `${activityPath}?action=invalid_action`, owner.cookie, null)).status, 400);
+  const labelRes = await request('POST', `/workspaces/${workspaceId}/labels`, owner.cookie, { name: 'Audit', color: 'purple' });
+  assert.equal(labelRes.status, 201);
+  const label = await labelRes.json();
+  const latestTask = await (await request('GET', taskPath, owner.cookie, null)).json();
+  assert.equal((await request('PUT', `${taskPath}/labels`, owner.cookie, { version: latestTask.version, labelIds: [label.id] })).status, 200);
+  assert.equal((await request('POST', `${taskPath}/comments`, owner.cookie, { content: 'Audit log comment test' })).status, 201);
+  const commentEvents = await (await request('GET', `${activityPath}?actorId=${owner.id}&action=comment_created`, viewer.cookie, null)).json();
+  assert.equal(commentEvents.items.length, 1);
+  assert.equal(commentEvents.items[0].taskId, task.id);
+  const labelEvents = await (await request('GET', `${activityPath}?action=task_labels_changed`, viewer.cookie, null)).json();
+  assert.equal(labelEvents.items.length, 1);
+
   console.log('Activity smoke test passed against collabcanvas_test');
 } finally {
   if (connected) {

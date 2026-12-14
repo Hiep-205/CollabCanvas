@@ -7,7 +7,9 @@ export class PrismaService extends PrismaClient implements OnModuleInit, OnModul
   constructor() {
     const connectionString = process.env.DATABASE_URL;
     if (!connectionString) throw new Error('DATABASE_URL is required');
-    super({ adapter: new PrismaPg({ connectionString }) });
+    // PrismaPg parses TIMESTAMPTZ without converting non-UTC offsets and sends UTC datetimes without offsets,
+    // so the PostgreSQL session timezone must be UTC to prevent clock skew against SQL NOW()/DEFAULT now().
+    super({ adapter: new PrismaPg({ connectionString, options: '-c timezone=UTC' }) });
   }
 
   async onModuleInit() {

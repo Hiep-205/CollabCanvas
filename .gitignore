@@ -6,6 +6,7 @@
 **/*.tsbuildinfo
 **/smoke-*.png
 backend/src/generated/
+backend/uploads/
 
 # Local credentials and private keys
 **/.npmrc
@@ -23,6 +24,7 @@ backend/src/generated/
 # Local data exports and test artifacts
 *.dump
 *.backup
+backups/
 **/coverage/
 **/playwright-report/
 **/test-results/

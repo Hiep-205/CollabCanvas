@@ -1,5 +1,6 @@
 import { useState, useRef, useEffect, useId } from 'react';
 import { Crown, Edit3, Eye, Users } from 'lucide-react';
+import { usePreferences } from '../../app/Preferences';
 import type { PresenceMember } from './useWorkspaceSocket';
 import { getUserColor, getInitials } from './colorHash';
 
@@ -16,6 +17,8 @@ export function PresenceBar({
   maxVisible = 4,
   className = '',
 }: PresenceBarProps) {
+  const { locale } = usePreferences();
+  const isVi = locale === 'vi';
   const [isOverflowOpen, setIsOverflowOpen] = useState(false);
   const overflowRef = useRef<HTMLDivElement>(null);
   const overflowMenuId = useId();
@@ -60,7 +63,7 @@ export function PresenceBar({
     const normalized = (role || 'viewer').toLowerCase();
     if (normalized === 'owner') {
       return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-amber-500/20 text-amber-300 border border-amber-500/40">
+        <span className="cc-badge-warn inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border">
           <Crown size={10} className="shrink-0" />
           <span>Owner</span>
         </span>
@@ -68,14 +71,14 @@ export function PresenceBar({
     }
     if (normalized === 'editor') {
       return (
-        <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-emerald-500/20 text-emerald-300 border border-emerald-500/40">
+        <span className="cc-badge-done inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border">
           <Edit3 size={10} className="shrink-0" />
           <span>Editor</span>
         </span>
       );
     }
     return (
-      <span className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold bg-sky-500/20 text-sky-300 border border-sky-500/40">
+      <span className="cc-badge-info inline-flex items-center gap-1 px-1.5 py-0.5 rounded-full text-[10px] font-semibold border">
         <Eye size={10} className="shrink-0" />
         <span>Viewer</span>
       </span>
@@ -85,13 +88,15 @@ export function PresenceBar({
   return (
     <div
       className={`presence-bar flex items-center ${className}`}
-      aria-label={`Thành viên trực tuyến (${activeMembers.length})`}
+      aria-label={isVi ? `Thành viên trực tuyến (${activeMembers.length})` : `Online members (${activeMembers.length})`}
     >
       <div className="flex items-center -space-x-2">
         {visibleMembers.map((member) => {
           const isSelf = Boolean(currentUserId && member.userId === currentUserId);
           const palette = getUserColor(member.userId);
           const initials = getInitials(member.displayName, member.email);
+          const selfTag = isVi ? '(Bạn)' : '(You)';
+          const fallbackName = isVi ? 'Thành viên' : 'Member';
 
           return (
             <div
@@ -99,7 +104,7 @@ export function PresenceBar({
               className="relative group focus-within:z-30"
               tabIndex={0}
               role="group"
-              aria-label={`${member.displayName || member.email}${isSelf ? ' (Bạn)' : ''}`}
+              aria-label={`${member.displayName || member.email}${isSelf ? ` ${selfTag}` : ''}`}
             >
               {/* Avatar circle with active beacon halo */}
               <div
@@ -111,14 +116,14 @@ export function PresenceBar({
                 {/* Active online status beacon dot */}
                 <span
                   className="absolute -bottom-0.5 -right-0.5 w-2.5 h-2.5 rounded-full bg-emerald-400 ring-2 ring-surface"
-                  title="Đang hoạt động"
+                  title={isVi ? 'Đang hoạt động' : 'Active'}
                 />
               </div>
 
               {/* Hover / Focus Tooltip Card */}
               <div
                 role="tooltip"
-                className="absolute top-full mt-2.5 left-1/2 -translate-x-1/2 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover:translate-y-0 group-focus-within:translate-y-0 translate-y-1 transition-all duration-150 z-50 min-w-[210px] p-2.5 rounded-xl bg-surface-container-high/95 backdrop-blur-xl border border-outline-variant/60 shadow-2xl text-xs text-on-surface"
+                className="cc-floating-panel absolute top-full mt-2.5 left-1/2 -translate-x-1/2 pointer-events-none group-hover:pointer-events-auto group-focus-within:pointer-events-auto opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 group-hover:translate-y-0 group-focus-within:translate-y-0 translate-y-1 transition-all duration-150 z-50 min-w-[210px] p-2.5 rounded-xl bg-surface-container-high/95 backdrop-blur-xl border border-outline-variant/60 shadow-2xl text-xs text-on-surface"
               >
                 {/* Arrow pointer */}
                 <div className="absolute -top-1 left-1/2 -translate-x-1/2 w-2 h-2 rotate-45 bg-surface-container-high border-t border-l border-outline-variant/60" />
@@ -131,10 +136,10 @@ export function PresenceBar({
                     {initials}
                   </div>
                   <div className="min-w-0 flex-1">
-                    <div className="font-semibold text-white truncate flex items-center gap-1.5">
-                      <span className="truncate">{member.displayName || 'Thành viên'}</span>
+                    <div className="font-semibold text-on-surface truncate flex items-center gap-1.5">
+                      <span className="truncate">{member.displayName || fallbackName}</span>
                       {isSelf && (
-                        <span className="text-[10px] font-bold text-primary shrink-0">(Bạn)</span>
+                        <span className="text-[10px] font-bold text-primary shrink-0">{selfTag}</span>
                       )}
                     </div>
                     <div className="text-[11px] text-on-surface-variant truncate">
@@ -144,9 +149,9 @@ export function PresenceBar({
                 </div>
 
                 <div className="flex items-center justify-between pt-1.5 border-t border-outline-variant/30 text-[11px]">
-                  <div className="flex items-center gap-1 text-emerald-400 font-medium">
-                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse" />
-                    <span>Trực tuyến</span>
+                  <div className="flex items-center gap-1 text-emerald-500 font-medium">
+                    <span className="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse" />
+                    <span>{isVi ? 'Trực tuyến' : 'Online'}</span>
                   </div>
                   <div>{renderRoleBadge(member.role)}</div>
                 </div>
@@ -164,9 +169,9 @@ export function PresenceBar({
               aria-expanded={isOverflowOpen}
               aria-haspopup="menu"
               aria-controls={overflowMenuId}
-              aria-label={`+${overflowMembers.length} thành viên trực tuyến khác`}
-              title={`+${overflowMembers.length} thành viên trực tuyến`}
-              className="w-8 h-8 rounded-full bg-surface-container-high hover:bg-surface-container-highest border-2 border-surface flex items-center justify-center text-xs font-bold text-on-surface hover:text-white transition-all cursor-pointer relative z-10 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary"
+              aria-label={isVi ? `+${overflowMembers.length} thành viên trực tuyến khác` : `+${overflowMembers.length} more online members`}
+              title={isVi ? `+${overflowMembers.length} thành viên trực tuyến` : `+${overflowMembers.length} online members`}
+              className="w-8 h-8 rounded-full bg-surface-container-high hover:bg-surface-container-highest border-2 border-surface flex items-center justify-center text-xs font-bold text-on-surface transition-all cursor-pointer relative z-10 shadow-sm focus:outline-none focus:ring-2 focus:ring-primary"
             >
               +{overflowMembers.length}
             </button>
@@ -176,12 +181,12 @@ export function PresenceBar({
               <div
                 id={overflowMenuId}
                 role="menu"
-                className="absolute top-full mt-2.5 right-0 z-50 w-64 p-2.5 rounded-xl bg-surface-container-high/95 backdrop-blur-xl border border-outline-variant/60 shadow-2xl animate-in fade-in zoom-in-95 text-xs text-on-surface"
+                className="cc-floating-panel absolute top-full mt-2.5 right-0 z-50 w-64 p-2.5 rounded-xl bg-surface-container-high/95 backdrop-blur-xl border border-outline-variant/60 shadow-2xl animate-in fade-in zoom-in-95 text-xs text-on-surface"
               >
-                <div className="flex items-center justify-between pb-2 mb-2 border-b border-outline-variant/40 px-1 font-semibold text-white">
+                <div className="flex items-center justify-between pb-2 mb-2 border-b border-outline-variant/40 px-1 font-semibold text-on-surface">
                   <div className="flex items-center gap-1.5">
                     <Users size={14} className="text-primary" />
-                    <span>Đang trực tuyến ({activeMembers.length})</span>
+                    <span>{isVi ? `Đang trực tuyến (${activeMembers.length})` : `Online now (${activeMembers.length})`}</span>
                   </div>
                 </div>
 
@@ -190,6 +195,8 @@ export function PresenceBar({
                     const isSelf = Boolean(currentUserId && member.userId === currentUserId);
                     const palette = getUserColor(member.userId);
                     const initials = getInitials(member.displayName, member.email);
+                    const selfTag = isVi ? '(Bạn)' : '(You)';
+                    const fallbackName = isVi ? 'Thành viên' : 'Member';
 
                     return (
                       <div
@@ -204,11 +211,11 @@ export function PresenceBar({
                             {initials}
                           </div>
                           <div className="min-w-0">
-                            <div className="font-medium text-white truncate text-xs flex items-center gap-1">
-                              <span className="truncate">{member.displayName || 'Thành viên'}</span>
+                            <div className="font-medium text-on-surface truncate text-xs flex items-center gap-1">
+                              <span className="truncate">{member.displayName || fallbackName}</span>
                               {isSelf && (
                                 <span className="text-[10px] text-primary font-bold shrink-0">
-                                  (Bạn)
+                                  {selfTag}
                                 </span>
                               )}
                             </div>

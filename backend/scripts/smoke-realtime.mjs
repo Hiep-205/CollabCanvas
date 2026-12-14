@@ -203,6 +203,41 @@ try {
   await cursorPromise;
   console.log('   Passed: Bob received Alice\'s live cursor position.');
 
+  console.log('8b. Testing presence:heartbeat ack...');
+  const heartbeatAck = await new Promise((resolve) => {
+    socketA.emit('presence:heartbeat', { workspaceId }, resolve);
+  });
+  assert.equal(heartbeatAck.success, true);
+  console.log('   Passed: Alice presence:heartbeat acknowledged cleanly.');
+
+  console.log('8c. Testing card selection presence broadcast and clear...');
+  const selectedPromise = new Promise((resolve) => {
+    const onState = (state) => {
+      const alice = state.members.find((m) => m.userId === userA.id);
+      if (alice?.selection?.nodeId === 'node-123' && alice?.selection?.taskId === 'task-456') {
+        socketB.off('presence:state', onState);
+        resolve(alice.selection);
+      }
+    };
+    socketB.on('presence:state', onState);
+  });
+  socketA.emit('selection:change', { workspaceId, nodeId: 'node-123', taskId: 'task-456' });
+  await selectedPromise;
+
+  const clearedPromise = new Promise((resolve) => {
+    const onState = (state) => {
+      const alice = state.members.find((m) => m.userId === userA.id);
+      if (alice && alice.selection === null) {
+        socketB.off('presence:state', onState);
+        resolve();
+      }
+    };
+    socketB.on('presence:state', onState);
+  });
+  socketA.emit('selection:change', { workspaceId, nodeId: null, taskId: null });
+  await clearedPromise;
+  console.log('   Passed: Bob received Alice\'s card selection and clear via presence:state.');
+
   // Test 7: Disconnect presence cleanup
   console.log('9. Testing disconnect presence departure...');
   const leavePromise = new Promise((resolve) => {

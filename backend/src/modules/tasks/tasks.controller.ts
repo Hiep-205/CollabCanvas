@@ -26,8 +26,9 @@ export class TasksController {
     @Query('priority') priority?: string,
     @Query('due') due?: string,
     @Query('assigneeId') assigneeId?: string,
+    @Query('labelId') labelId?: string,
   ) {
-    return this.tasks.list(request.currentUser.id, workspaceId, status, page, query, priority, due, assigneeId);
+    return this.tasks.list(request.currentUser.id, workspaceId, status, page, query, priority, due, assigneeId, labelId);
   }
 
   @Get(':taskId')
@@ -58,6 +59,16 @@ export class TasksController {
     @Body() body: unknown,
   ) {
     return this.tasks.replaceAssignees(request.currentUser.id, workspaceId, taskId, body);
+  }
+
+  @Put(':taskId/labels')
+  replaceLabels(
+    @Req() request: AuthenticatedRequest,
+    @Param('workspaceId', new ParseUUIDPipe({ version: '4' })) workspaceId: string,
+    @Param('taskId', new ParseUUIDPipe({ version: '4' })) taskId: string,
+    @Body() body: unknown,
+  ) {
+    return this.tasks.replaceLabels(request.currentUser.id, workspaceId, taskId, body);
   }
 
   @Post(':taskId/checklist')

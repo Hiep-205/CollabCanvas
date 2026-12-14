@@ -93,8 +93,11 @@ try {
   await page.locator('.kanban-card', { hasText: 'Real database task' }).dragTo(page.locator('.kanban-column[aria-label="Đang làm"]'));
   await page.locator('.kanban-column[aria-label="Đang làm"] .kanban-card', { hasText: 'Real database task' }).waitFor();
   await page.locator('.kanban-card', { hasText: 'Real database task' }).click();
+  const titleSaved = page.waitForResponse((response) => response.url().includes('/tasks/') && response.request().method() === 'PATCH' && response.ok()
+    && response.request().postDataJSON()?.title === 'Real database task updated');
   await page.getByRole('textbox', { name: 'Tiêu đề' }).fill('Real database task updated');
   await page.locator('.kanban-card', { hasText: 'Real database task updated' }).waitFor();
+  await titleSaved;
   const descriptionSaved = page.waitForResponse((response) => response.url().includes('/tasks/') && response.request().method() === 'PATCH' && response.ok()
     && response.request().postDataJSON()?.description === 'Real task description');
   await page.getByRole('textbox', { name: 'Mô tả chi tiết' }).fill('Real task description');
@@ -196,12 +199,9 @@ try {
 
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await page.locator('.react-flow__node-sticky', { hasText: 'Real database note' }).click();
-  const converted = page.waitForResponse((response) => response.url().endsWith('/tasks') && response.request().method() === 'POST' && response.ok());
-  const convertedCanvasSaved = page.waitForResponse((response) => response.url().endsWith('/canvas') && response.request().method() === 'PUT' && response.ok()
-    && response.request().postDataJSON()?.nodes?.some((node) => node.type === 'note' && node.taskId));
+  const promoted = page.waitForResponse((response) => response.url().includes('/promote-to-task') && response.request().method() === 'POST' && response.ok());
   await page.getByRole('button', { name: 'Chuyển thành công việc' }).click();
-  await converted;
-  await convertedCanvasSaved;
+  await promoted;
   await page.locator('.react-flow__node-sticky', { hasText: 'Real database note' }).waitFor();
   await page.getByRole('button', { name: 'Bảng công việc', exact: true }).click();
   await page.locator('.kanban-column[aria-label="Cần làm"] .kanban-card', { hasText: 'Real database note' }).waitFor();

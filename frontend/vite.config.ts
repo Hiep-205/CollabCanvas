@@ -1,13 +1,15 @@
 import { defineConfig } from 'vite';
 import tailwindcss from '@tailwindcss/vite';
 
+const apiTarget = process.env.API_PROXY_TARGET || 'http://localhost:3000';
+
 export default defineConfig({
   plugins: [tailwindcss()],
   server: {
     proxy: {
-      '/api': 'http://localhost:3000',
+      '/api': apiTarget,
       '/socket.io': {
-        target: 'http://localhost:3000',
+        target: apiTarget,
         ws: true,
       },
     },

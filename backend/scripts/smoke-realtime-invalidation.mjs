@@ -724,6 +724,8 @@ try {
   const roleChanged = waitForEvent(socketB, 'workspace:role-changed', 5000, (event) => event.workspaceId === wsA && event.role === 'viewer');
   const secondRoleChanged = waitForEvent(socketBSecondTab, 'workspace:role-changed', 5000, (event) => event.workspaceId === wsA && event.role === 'viewer');
   await jsonRequest('PATCH', `/workspaces/${wsA}/members/${bob.id}`, alice.cookie, { role: 'viewer' });
+  const readOnlyCanvas = await jsonRequest('GET', `/workspaces/${wsA}/canvas`, bob.cookie);
+  await jsonRequest('PUT', `/workspaces/${wsA}/canvas`, bob.cookie, readOnlyCanvas, 403);
   await Promise.all([roleChanged, secondRoleChanged]);
   const downgradedCursorGuard = listenForForbiddenEvents(socketA, ['cursor:updated'], (event) => event.userId === bob.id);
   socketB.emit('cursor:move', { workspaceId: wsA, x: 77, y: 88 });
@@ -738,6 +740,9 @@ try {
   assert.equal((await request('GET', `/workspaces/${wsA}/tasks`, bob.cookie)).status, 404);
   const revokedJoin = await new Promise((resolve) => socketB.emit('workspace:join', { workspaceId: wsA }, resolve));
   assert.equal(revokedJoin.success, false);
+  assert.equal(revokedJoin.code, 'ACCESS_REVOKED');
+  await jsonRequest('GET', `/workspaces/${wsA}/canvas`, bob.cookie, undefined, 404);
+  await jsonRequest('PUT', `/workspaces/${wsA}/canvas`, bob.cookie, readOnlyCanvas, 404);
   const revokedEventGuard = listenForForbiddenEvents(socketB, ['task:mutated', 'canvas:bumped', 'comment:created']);
   const secondRevokedEventGuard = listenForForbiddenEvents(socketBSecondTab, ['task:mutated', 'canvas:bumped', 'comment:created']);
   await jsonRequest('POST', `/workspaces/${wsA}/tasks`, alice.cookie, { title: 'Only active members see this' }, 201);

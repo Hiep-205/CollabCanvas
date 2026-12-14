@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
-import { randomUUID } from 'node:crypto';
+import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import dotenv from 'dotenv';
 import pg from 'pg';
+import { io } from 'socket.io-client';
 
 dotenv.config({ quiet: true });
 const databaseUrl = new URL(process.env.DATABASE_URL);
@@ -49,6 +50,7 @@ async function post(path, body, cookie, requestOrigin = origin) {
 
 const client = new pg.Client({ connectionString: testUrl });
 let clientConnected = false;
+let otherSocket;
 try {
   await ready();
   await client.connect();
@@ -62,6 +64,8 @@ try {
 
   const me = await fetch(`${base}/auth/me`, { headers: { cookie: firstCookie } });
   assert.equal(me.status, 200);
+  assert.equal(me.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(me.headers.get('x-frame-options'), 'DENY');
   assert.equal((await me.json()).email, email);
 
   assert.equal((await post('login', { email, password: 'Wrong-password-123!' })).status, 401);
@@ -73,9 +77,43 @@ try {
   assert.equal(login.status, 200);
   const cookie = login.headers.get('set-cookie')?.split(';')[0];
   assert.match(cookie, /^cc_session=/);
+  const sessions = await (await fetch(`${base}/auth/sessions`, { headers: { cookie: firstCookie } })).json();
+  assert.equal(sessions.items.length, 2);
+  const current = sessions.items.find((item) => item.current);
+  const other = sessions.items.find((item) => !item.current);
+  const revoke = (id) => fetch(`${base}/auth/sessions${id ? `/${id}` : ''}`, { method: 'DELETE', headers: { origin, cookie: firstCookie } });
+  assert.equal((await revoke(current.id)).status, 404);
+  otherSocket = io(`http://127.0.0.1:${port}/realtime`, { transports: ['websocket'], extraHeaders: { cookie }, reconnection: false });
+  await new Promise((resolve, reject) => { otherSocket.once('connect', resolve); otherSocket.once('connect_error', reject); });
+  const disconnected = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error('Revoked socket stayed connected')), 5000);
+    otherSocket.once('disconnect', () => { clearTimeout(timer); resolve(); });
+  });
+  assert.equal((await revoke(other.id)).status, 200);
+  await disconnected;
+  assert.equal((await (await revoke()).json()).revoked, 0);
+  assert.equal((await fetch(`${base}/auth/me`, { headers: { cookie: firstCookie } })).status, 200);
   assert.equal((await post('logout', {}, cookie)).status, 204);
   assert.equal((await fetch(`${base}/auth/me`, { headers: { cookie } })).status, 401);
-  assert.equal((await post('login', { email, password: 'Wrong-password-123!' })).status, 401);
+
+  // Verify change-password revokes other sessions & keeps current session alive (C1)
+  const freshEmail = `pw-${randomUUID()}@example.test`;
+  const newPass = 'Changed-Password-456!';
+  try {
+    const regA = await post('register', { email: freshEmail, password, displayName: 'PW Tester' });
+    assert.equal(regA.status, 201);
+    const cookieA = regA.headers.get('set-cookie')?.split(';')[0];
+    const loginB = await post('login', { email: freshEmail, password });
+    assert.equal(loginB.status, 200);
+    const cookieB = loginB.headers.get('set-cookie')?.split(';')[0];
+    const changed = await post('change-password', { currentPassword: password, newPassword: newPass }, cookieA);
+    assert.equal(changed.status, 200);
+    assert.equal((await fetch(`${base}/auth/me`, { headers: { cookie: cookieA } })).status, 200);
+    assert.equal((await fetch(`${base}/auth/me`, { headers: { cookie: cookieB } })).status, 401);
+  } finally {
+    await client.query('DELETE FROM users WHERE email = $1', [freshEmail]);
+  }
+
   assert.equal((await post('login', { email, password: 'Wrong-password-123!' })).status, 401);
   assert.equal((await post('login', { email, password: 'Wrong-password-123!' })).status, 429);
   assert.equal((await fetch(`${base}/auth/logout`, {

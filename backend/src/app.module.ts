@@ -2,6 +2,7 @@ import { Module } from '@nestjs/common';
 import { APP_GUARD } from '@nestjs/core';
 import { ThrottlerGuard, ThrottlerModule } from '@nestjs/throttler';
 import { ActivityModule } from './modules/activity/activity.module';
+import { AttachmentsModule } from './modules/attachments/attachments.module';
 import { AuthModule } from './modules/auth/auth.module';
 import { CommentsModule } from './modules/comments/comments.module';
 import { DashboardModule } from './modules/dashboard/dashboard.module';
@@ -17,7 +18,7 @@ import { WorkspacesModule } from './modules/workspaces/workspaces.module';
   imports: [
     ThrottlerModule.forRoot([{ ttl: 60_000, limit: 60 }]),
     RealtimeModule,
-    AuthModule, UsersModule, WorkspacesModule, TasksModule, CommentsModule, CanvasModule, TrashModule, ActivityModule, DashboardModule,
+    AuthModule, UsersModule, WorkspacesModule, TasksModule, CommentsModule, AttachmentsModule, CanvasModule, TrashModule, ActivityModule, DashboardModule,
   ],
   controllers: [HealthController],
   providers: [{ provide: APP_GUARD, useClass: ThrottlerGuard }],

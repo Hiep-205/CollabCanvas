@@ -14,9 +14,47 @@ export interface TaskCommentsSectionProps {
   currentUserRole?: string;
   members: WorkspaceMember[];
   lastCommentCreatedEvent?: { taskId: string; commentId: string } | null;
+  lastCommentUpdatedEvent?: { taskId: string; commentId: string } | null;
+  lastCommentDeletedEvent?: { taskId: string; commentId: string } | null;
 }
 
-function formatCommentTime(dateString: string): string {
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function extractMentionedUserIds(text: string, members: WorkspaceMember[]): string[] {
+  const sorted = [...members]
+    .map((m) => ({ id: m.id, name: m.displayName.trim() }))
+    .filter((m) => m.name.length > 0)
+    .sort((a, b) => b.name.length - a.name.length);
+
+  let workingText = text;
+  const matchedIds: string[] = [];
+  for (const m of sorted) {
+    const pattern = new RegExp(`(^|[\\s(])(@${escapeRegExp(m.name)})(?=[\\s,.:;!?)]|$)`, 'gu');
+    let matched = false;
+    workingText = workingText.replace(pattern, (_full, prefix: string, mention: string) => {
+      matched = true;
+      return `${prefix}${'\u0000'.repeat(mention.length)}`;
+    });
+    if (matched) matchedIds.push(m.id);
+  }
+  return matchedIds;
+}
+
+function buildMentionRegex(members: WorkspaceMember[]): RegExp {
+  const names = [...members]
+    .map((m) => m.displayName.trim())
+    .filter((name) => name.length > 0)
+    .sort((a, b) => b.length - a.length)
+    .map((name) => `@${escapeRegExp(name)}(?=[\\s,.:;!?)]|$)`);
+  if (names.length === 0) {
+    return /(@[^\s,.:;!?]+)/gu;
+  }
+  return new RegExp(`(${names.join('|')}|@[^\\s,.:;!?]+)`, 'gu');
+}
+
+function formatCommentTime(dateString: string, locale: string): string {
   try {
     const date = new Date(dateString);
     if (Number.isNaN(date.getTime())) return '';
@@ -26,12 +64,12 @@ function formatCommentTime(dateString: string): string {
     const diffHours = Math.floor(diffMs / (1000 * 60 * 60));
     const diffDays = Math.floor(diffMs / (1000 * 60 * 60 * 24));
 
-    if (diffMins < 1) return 'Vừa xong';
-    if (diffMins < 60) return `${diffMins}p trước`;
-    if (diffHours < 24) return `${diffHours}h trước`;
-    if (diffDays < 7) return `${diffDays} ngày trước`;
+    if (diffMins < 1) return locale === 'vi' ? 'Vừa xong' : 'Just now';
+    if (diffMins < 60) return locale === 'vi' ? `${diffMins}p trước` : `${diffMins}m ago`;
+    if (diffHours < 24) return locale === 'vi' ? `${diffHours}h trước` : `${diffHours}h ago`;
+    if (diffDays < 7) return locale === 'vi' ? `${diffDays} ngày trước` : `${diffDays}d ago`;
 
-    return date.toLocaleDateString(undefined, { month: 'short', day: 'numeric' });
+    return date.toLocaleDateString(locale === 'vi' ? 'vi-VN' : 'en-US', { month: 'short', day: 'numeric' });
   } catch {
     return '';
   }
@@ -45,8 +83,10 @@ export function TaskCommentsSection({
   currentUserRole,
   members,
   lastCommentCreatedEvent,
+  lastCommentUpdatedEvent,
+  lastCommentDeletedEvent,
 }: TaskCommentsSectionProps) {
-  const { t } = usePreferences();
+  const { locale, t } = usePreferences();
   const [comments, setComments] = useState<CommentItem[]>([]);
   const [totalCount, setTotalCount] = useState<number>(0);
   const [loading, setLoading] = useState(true);
@@ -97,7 +137,14 @@ export function TaskCommentsSection({
     return () => {
       active = false;
     };
-  }, [workspaceId, taskId, t, lastCommentCreatedEvent]);
+  }, [
+    workspaceId,
+    taskId,
+    t,
+    lastCommentCreatedEvent,
+    lastCommentUpdatedEvent,
+    lastCommentDeletedEvent,
+  ]);
 
   const handleSend = async (e?: React.FormEvent) => {
     if (e) e.preventDefault();
@@ -107,12 +154,7 @@ export function TaskCommentsSection({
     setSubmitting(true);
     setError(null);
     try {
-      const mentionedUserIds: string[] = [];
-      for (const m of members) {
-        if (text.includes(`@${m.displayName}`)) {
-          mentionedUserIds.push(m.id);
-        }
-      }
+      const mentionedUserIds = extractMentionedUserIds(text, members);
 
       await createComment(workspaceId, taskId, {
         content: text,
@@ -139,7 +181,8 @@ export function TaskCommentsSection({
     const text = editContent.trim();
     if (!text) return;
     try {
-      await updateComment(workspaceId, commentId, text);
+      const mentionedUserIds = extractMentionedUserIds(text, members);
+      await updateComment(workspaceId, commentId, text, mentionedUserIds);
       setEditingId(null);
       await fetchComments();
     } catch {
@@ -163,14 +206,16 @@ export function TaskCommentsSection({
     textareaRef.current?.focus();
   };
 
+  const mentionRegex = useMemo(() => buildMentionRegex(members), [members]);
+
   const renderCommentContent = (content: string, isDeleted: boolean) => {
     if (isDeleted) {
       return <span className="italic text-on-surface-variant/60 text-xs">{t('commentDeleted')}</span>;
     }
 
-    const parts = content.split(/(@[^\s,.:;!?]+)/g);
+    const parts = content.split(mentionRegex);
     return (
-      <span className="text-xs text-slate-200 leading-relaxed whitespace-pre-wrap break-words">
+      <span className="text-xs text-on-surface leading-relaxed whitespace-pre-wrap break-words">
         {parts.map((part, i) => {
           if (part.startsWith('@')) {
             return (
@@ -194,7 +239,7 @@ export function TaskCommentsSection({
     <div className="flex flex-col gap-2.5 pt-3 border-t border-outline-variant/30">
       {/* Header */}
       <div className="flex items-center justify-between">
-        <div className="flex items-center gap-1.5 font-semibold text-white text-xs">
+        <div className="flex items-center gap-1.5 font-semibold text-on-surface text-xs">
           <MessageSquare size={14} className="text-primary" />
           <span>{t('taskComments')}</span>
           <span className="font-mono text-[11px] text-primary/80">({totalCount})</span>
@@ -202,7 +247,7 @@ export function TaskCommentsSection({
       </div>
 
       {error && (
-        <div role="alert" className="text-xs text-rose-300 bg-rose-500/10 border border-rose-500/20 rounded-lg p-2">
+        <div role="alert" className="cc-alert-danger text-xs rounded-lg p-2">
           {error}
         </div>
       )}
@@ -238,7 +283,7 @@ export function TaskCommentsSection({
                       {root.author.displayName}
                     </span>
                     <span className="text-[10px] text-on-surface-variant/60 shrink-0">
-                      {formatCommentTime(root.createdAt)}
+                      {formatCommentTime(root.createdAt, locale)}
                     </span>
                   </div>
 
@@ -272,23 +317,24 @@ export function TaskCommentsSection({
                 {editingId === root.id ? (
                   <div className="flex flex-col gap-1.5 mt-1">
                     <textarea
+                      aria-label={t('editComment')}
                       value={editContent}
                       onChange={(e) => setEditContent(e.target.value)}
-                      className="w-full bg-surface-container-high border border-outline-variant/40 rounded-lg p-2 text-xs text-white focus:outline-none focus:border-primary/60"
+                      className="w-full bg-surface-container-high border border-outline-variant/40 rounded-lg p-2 text-xs text-on-surface focus:outline-none focus:border-primary/60"
                       rows={2}
                     />
                     <div className="flex items-center justify-end gap-1.5">
                       <button
                         type="button"
                         onClick={() => setEditingId(null)}
-                        className="px-2 py-1 text-[11px] text-on-surface-variant hover:text-white"
+                        className="px-2 py-1 text-[11px] text-on-surface-variant hover:text-on-surface"
                       >
                         {t('cancel')}
                       </button>
                       <button
                         type="button"
                         onClick={() => handleSaveEdit(root.id)}
-                        className="px-2.5 py-1 text-[11px] bg-primary text-slate-950 font-bold rounded-md hover:bg-[#82e6d9]"
+                        className="px-2.5 py-1 text-[11px] bg-primary text-on-primary font-bold rounded-md hover:brightness-105"
                       >
                         {t('saveComment')}
                       </button>
@@ -335,11 +381,11 @@ export function TaskCommentsSection({
                               >
                                 {getInitials(reply.author.displayName)}
                               </div>
-                              <span className="text-[11px] font-semibold text-slate-200 truncate">
+                              <span className="text-[11px] font-semibold text-on-surface truncate">
                                 {reply.author.displayName}
                               </span>
                               <span className="text-[9px] text-on-surface-variant/60 shrink-0">
-                                {formatCommentTime(reply.createdAt)}
+                                {formatCommentTime(reply.createdAt, locale)}
                               </span>
                             </div>
 
@@ -349,7 +395,9 @@ export function TaskCommentsSection({
                                   <button
                                     type="button"
                                     onClick={() => handleStartEdit(reply)}
-                                    className="text-on-surface-variant hover:text-white p-0.5"
+                                    className="text-on-surface-variant hover:text-on-surface p-0.5"
+                                    title={t('editComment')}
+                                    aria-label={t('editComment')}
                                   >
                                     <Edit2 size={11} />
                                   </button>
@@ -359,6 +407,8 @@ export function TaskCommentsSection({
                                     type="button"
                                     onClick={() => handleDelete(reply.id)}
                                     className="text-on-surface-variant hover:text-rose-400 p-0.5"
+                                    title={t('deleteComment')}
+                                    aria-label={t('deleteComment')}
                                   >
                                     <Trash2 size={11} />
                                   </button>
@@ -370,23 +420,24 @@ export function TaskCommentsSection({
                           {editingId === reply.id ? (
                             <div className="flex flex-col gap-1 mt-1">
                               <textarea
+                                aria-label={t('editComment')}
                                 value={editContent}
                                 onChange={(e) => setEditContent(e.target.value)}
-                                className="w-full bg-surface-container border border-outline-variant/40 rounded p-1.5 text-xs text-white focus:outline-none focus:border-primary/60"
+                                className="w-full bg-surface-container border border-outline-variant/40 rounded p-1.5 text-xs text-on-surface focus:outline-none focus:border-primary/60"
                                 rows={2}
                               />
                               <div className="flex items-center justify-end gap-1">
                                 <button
                                   type="button"
                                   onClick={() => setEditingId(null)}
-                                  className="px-2 py-0.5 text-[10px] text-on-surface-variant hover:text-white"
+                                  className="px-2 py-0.5 text-[10px] text-on-surface-variant hover:text-on-surface"
                                 >
                                   {t('cancel')}
                                 </button>
                                 <button
                                   type="button"
                                   onClick={() => handleSaveEdit(reply.id)}
-                                  className="px-2 py-0.5 text-[10px] bg-primary text-slate-950 font-bold rounded hover:bg-[#82e6d9]"
+                                  className="px-2 py-0.5 text-[10px] bg-primary text-on-primary font-bold rounded hover:brightness-105"
                                 >
                                   {t('saveComment')}
                                 </button>
@@ -485,13 +536,13 @@ export function TaskCommentsSection({
           </div>
 
           <div className="flex items-center justify-between">
-            <span className="text-[10px] text-on-surface-variant/50">
+            <span className="text-[10px] text-on-surface-variant/60">
               Nhấn Enter để gửi, Shift+Enter để xuống dòng
             </span>
             <button
               type="submit"
               disabled={submitting || !contentDraft.trim()}
-              className="px-3 py-1.5 bg-primary hover:bg-[#82e6d9] disabled:opacity-40 disabled:hover:bg-primary text-slate-950 font-bold text-xs rounded-lg transition-all flex items-center gap-1 shrink-0"
+              className="px-3 py-1.5 bg-primary hover:brightness-105 disabled:opacity-40 text-on-primary font-bold text-xs rounded-lg transition-all flex items-center gap-1 shrink-0"
             >
               <Send size={12} />
               <span>{t('sendComment')}</span>

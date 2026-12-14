@@ -161,14 +161,32 @@ try {
   assert.equal(list.items[0].replies[0].id, reply1.id);
   assert.equal(list.items[0].replies[1].id, reply2.id);
 
-  // 8. Edit comment
+  // 8. Edit comment & sync mentions
   const commentUrl = `/workspaces/${workspaceId}/comments/${comment1.id}`;
   // Editor cannot edit owner's comment (403)
   assert.equal((await write('PATCH', commentUrl, editor.cookie, { content: 'Hacked' })).status, 403);
-  // Owner updates own comment
+  // Owner removes mention while editing -> unread mention disappears cleanly
+  const removeMentionEdit = await write('PATCH', commentUrl, owner.cookie, {
+    content: 'Edited without tag',
+    mentionedUserIds: [],
+  });
+  assert.equal(removeMentionEdit.status, 200);
+  const afterRemovedMention = await (await get('/me/mentions?status=unread', editor.cookie)).json();
+  assert.equal(afterRemovedMention.items.length, 0);
+  assert.equal(afterRemovedMention.unreadCount, 0);
+
+  // Owner updates own comment back with @Editor User -> mention re-added
   const updateRes = await write('PATCH', commentUrl, owner.cookie, { content: 'Hello @Editor User, updated instructions.' });
   assert.equal(updateRes.status, 200);
   assert.equal((await updateRes.json()).content, 'Hello @Editor User, updated instructions.');
+
+  // 10a. Active mention before deleting comment1
+  const mentionsBeforeDelete = await get('/me/mentions?status=unread', editor.cookie);
+  assert.equal(mentionsBeforeDelete.status, 200);
+  const mentionsBeforeData = await mentionsBeforeDelete.json();
+  assert.equal(mentionsBeforeData.items.length, 1);
+  assert.equal(mentionsBeforeData.unreadCount, 1);
+  assert.equal(mentionsBeforeData.items[0].commentId, comment1.id);
 
   // 9. Delete comment (soft delete)
   const reply1Url = `/workspaces/${workspaceId}/comments/${reply1.id}`;
@@ -183,7 +201,7 @@ try {
   assert.equal(listAfterDeleteReply.items[0].replies.length, 1);
   assert.equal(listAfterDeleteReply.items[0].replies[0].id, reply2.id);
 
-  // Owner deletes root comment1
+  // Owner deletes root comment1 -> unread mention on deleted comment is cleared automatically
   assert.equal((await write('DELETE', commentUrl, owner.cookie)).status, 200);
 
   // Root comment1 is soft-deleted but has active reply2 -> placeholder shown
@@ -195,25 +213,28 @@ try {
   assert.equal(listAfterDeleteRoot.items[0].replies.length, 1);
   assert.equal(listAfterDeleteRoot.items[0].replies[0].id, reply2.id);
 
-  // 10. Mentions API
+  // 10. Mentions API after deleting comment1 -> unread cleared, all preserves history
   const mentionsRes = await get('/me/mentions?status=unread', editor.cookie);
   assert.equal(mentionsRes.status, 200);
   const mentionsList = await mentionsRes.json();
-  assert.equal(mentionsList.items.length, 1);
-  assert.equal(mentionsList.items[0].commentId, comment1.id);
-  assert.equal(mentionsList.items[0].isRead, false);
+  assert.equal(mentionsList.items.length, 0);
+  assert.equal(mentionsList.unreadCount, 0);
 
-  // Mark mention as read
-  const markReadRes = await write('PATCH', `/me/mentions/${comment1.id}/read`, editor.cookie);
-  assert.equal(markReadRes.status, 200);
-
-  // Verify no unread mentions
-  const unreadAfter = await (await get('/me/mentions?status=unread', editor.cookie)).json();
-  assert.equal(unreadAfter.items.length, 0);
-
-  // Test markAllRead
-  await write('POST', commentsBasePath, owner.cookie, {
+  // Test markAllRead & markMentionRead with an active comment
+  const activeMentionRes = await write('POST', commentsBasePath, owner.cookie, {
     content: 'Another mention @Editor User',
+    mentionedUserIds: [editor.id],
+  });
+  const activeMentionComment = await activeMentionRes.json();
+  const beforeMarkOne = await (await get('/me/mentions?status=unread', editor.cookie)).json();
+  assert.equal(beforeMarkOne.items.length, 1);
+  assert.equal(beforeMarkOne.unreadCount, 1);
+  assert.equal((await write('PATCH', `/me/mentions/${activeMentionComment.id}/read`, editor.cookie)).status, 200);
+  const afterMarkOne = await (await get('/me/mentions?status=unread', editor.cookie)).json();
+  assert.equal(afterMarkOne.items.length, 0);
+
+  await write('POST', commentsBasePath, owner.cookie, {
+    content: 'Second mention @Editor User',
     mentionedUserIds: [editor.id],
   });
   const beforeMarkAll = await (await get('/me/mentions?status=unread', editor.cookie)).json();
@@ -222,6 +243,17 @@ try {
   assert.equal(markAllRes.status, 200);
   const afterMarkAll = await (await get('/me/mentions?status=unread', editor.cookie)).json();
   assert.equal(afterMarkAll.items.length, 0);
+  assert.equal(afterMarkAll.unreadCount, 0);
+
+  const trashPath = `/workspaces/${workspaceId}/trash/tasks/${taskId}`;
+  const trashed = await write('PATCH', trashPath, owner.cookie, { version: task.version, deleted: true });
+  assert.equal(trashed.status, 200);
+  assert.equal((await get(`/workspaces/${workspaceId}/tasks/${taskId}`, editor.cookie)).status, 404);
+  assert.equal((await (await get('/me/mentions?status=all', editor.cookie)).json()).items.length, 0);
+  assert.equal((await write('PATCH', `/me/mentions/${comment1.id}/read`, editor.cookie)).status, 404);
+  const restored = await write('PATCH', trashPath, owner.cookie, { version: (await trashed.json()).version, deleted: false });
+  assert.equal(restored.status, 200);
+  assert.ok((await (await get('/me/mentions?status=all', editor.cookie)).json()).items.length > 0);
 
   assert.equal((await write('DELETE', `/workspaces/${workspaceId}/leave`, editor.cookie)).status, 200);
   assert.equal((await (await get('/me/mentions?status=all', editor.cookie)).json()).items.length, 0);

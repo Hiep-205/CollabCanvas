@@ -40,10 +40,15 @@ export const createComment = (
     body: JSON.stringify(data),
   });
 
-export const updateComment = (workspaceId: string, commentId: string, content: string) =>
+export const updateComment = (
+  workspaceId: string,
+  commentId: string,
+  content: string,
+  mentionedUserIds?: string[],
+) =>
   api<CommentItem>(`/workspaces/${workspaceId}/comments/${commentId}`, {
     method: 'PATCH',
-    body: JSON.stringify({ content }),
+    body: JSON.stringify({ content, ...(mentionedUserIds ? { mentionedUserIds } : {}) }),
   });
 
 export const deleteComment = (workspaceId: string, commentId: string) =>
@@ -65,6 +70,7 @@ export type MentionItem = {
 
 export type MentionListResponse = {
   items: MentionItem[];
+  unreadCount?: number;
   nextPage: number | null;
 };
 

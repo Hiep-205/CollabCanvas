@@ -15,6 +15,8 @@ let canvasSnapshot = { version: '1', nodes: [], edges: [] };
 let failNextPatch = false;
 let failNextCreate = false;
 let failNextCanvasPut = false;
+let disconnectNextCanvasPut = false;
+let loseCanvasResponse = false;
 let conflictNextPatch = false;
 const respond = (route, status, body) => route.fulfill({ status, contentType: 'application/json', body: JSON.stringify(body) });
 
@@ -31,9 +33,11 @@ await page.route('**/api/**', async (route) => {
   if (path === '/api/workspaces' && method === 'POST') { workspace = { id: '11111111-1111-4111-8111-111111111111', name: body.name, role: 'owner' }; return respond(route, 201, workspace); }
   if (path.endsWith('/canvas') && method === 'GET') return respond(route, 200, canvasSnapshot);
   if (path.endsWith('/canvas') && method === 'PUT') {
+    if (disconnectNextCanvasPut) { disconnectNextCanvasPut = false; return route.abort('internetdisconnected'); }
     if (failNextCanvasPut) { failNextCanvasPut = false; return respond(route, 503, {}); }
     if (body.version !== canvasSnapshot.version) return respond(route, 409, {});
     canvasSnapshot = { ...body, version: String(Number(body.version) + 1) };
+    if (loseCanvasResponse) { loseCanvasResponse = false; return route.abort('connectionreset'); }
     return respond(route, 200, canvasSnapshot);
   }
   if (path.endsWith('/tasks') && method === 'GET') {
@@ -82,11 +86,11 @@ try {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.screenshot({ path: `${process.env.TEMP ?? '.'}/collabcanvas-composer-mobile.png` });
     await page.setViewportSize({ width: 1440, height: 900 });
-    await page.getByRole('button', { name: 'Chế độ sáng' }).click();
+    await page.getByRole('button', { name: 'Bật Light Mode' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'light');
     await page.waitForTimeout(250);
     await page.screenshot({ path: `${process.env.TEMP ?? '.'}/collabcanvas-composer-light.png` });
-    await page.getByRole('button', { name: 'Chế độ tối' }).click();
+    await page.getByRole('button', { name: 'Bật Dark Mode' }).click();
     await page.waitForFunction(() => document.documentElement.dataset.theme === 'dark');
   }
   await composer.getByRole('textbox', { name: 'Tiêu đề' }).fill('API task');
@@ -126,8 +130,10 @@ try {
   await page.waitForFunction(() => document.querySelector('.kanban-block-reason') !== null);
   if (tasks[0].blockedReason !== 'Still waiting for review') throw new Error('Retry did not save the block reason');
   const title = page.getByRole('textbox', { name: 'Tiêu đề' });
+  const titleSaved = page.waitForResponse((response) => response.url().includes('/tasks/') && response.request().method() === 'PATCH' && response.ok());
   await title.fill('Updated API task');
   await page.locator('.kanban-card', { hasText: 'Updated API task' }).waitFor();
+  await titleSaved;
   failNextPatch = true;
   await title.fill('Retry API task');
   await page.getByRole('alert').getByText('Lưu thất bại').waitFor();
@@ -141,6 +147,15 @@ try {
   if (await title.inputValue() !== 'Conflict draft') throw new Error('Conflict lost the draft');
   await page.getByRole('alert').getByRole('button', { name: 'Thử lại' }).click();
   await page.locator('.kanban-card', { hasText: 'Conflict draft' }).waitFor();
+  for (const width of [1440, 1920]) {
+    await page.setViewportSize({ width, height: 900 });
+    const headerOverflow = await page.locator('.workspace-content > header').evaluate((header) => header.scrollWidth - header.clientWidth);
+    if (headerOverflow > 2) throw new Error(`Top bar scrolls horizontally with task inspector open at ${width}px: ${headerOverflow}px`);
+    const boardOverflow = await page.locator('.kanban-board').evaluate((board) => board.scrollWidth - board.clientWidth);
+    if (boardOverflow > 2) throw new Error(`Kanban board scrolls horizontally with task inspector open at ${width}px: ${boardOverflow}px`);
+    if (process.env.COLLABCANVAS_SCREENSHOTS) await page.screenshot({ path: `${process.env.TEMP ?? '.'}/collabcanvas-inspector-${width}.png` });
+  }
+  await page.setViewportSize({ width: 1440, height: 900 });
   await page.screenshot({ path: 'smoke-api-desktop.png', fullPage: true });
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
   await page.locator('.canvas-tool-dock').getByRole('button', { name: 'Mở bảng chi tiết' }).click();
@@ -162,14 +177,53 @@ try {
   const noteSaved = page.waitForResponse((response) => response.url().endsWith('/canvas') && response.request().method() === 'PUT' && response.ok());
   await page.getByRole('textbox', { name: 'Nội dung ghi chú' }).fill('Saved idea');
   await noteSaved;
+  const undo = page.getByRole('button', { name: 'Hoàn tác', exact: true });
+  const redo = page.getByRole('button', { name: 'Làm lại', exact: true });
+  const savedHistory = () => page.waitForResponse((response) => response.url().endsWith('/canvas') && response.request().method() === 'PUT' && response.ok());
+  const undoNote = savedHistory();
+  await undo.click();
+  await undoNote;
+  if (await page.getByRole('textbox', { name: 'Nội dung ghi chú' }).inputValue() === 'Saved idea') throw new Error('Canvas undo did not restore note text');
+  const redoNote = savedHistory();
+  await redo.click();
+  await redoNote;
+  if (await page.getByRole('textbox', { name: 'Nội dung ghi chú' }).inputValue() !== 'Saved idea') throw new Error('Canvas redo did not restore note text');
   await page.getByRole('button', { name: 'Đóng bảng chi tiết' }).click();
+  const noteNode = page.locator('.react-flow__node-sticky', { hasText: 'Saved idea' });
+  const notePosition = () => canvasSnapshot.nodes.find((node) => node.text === 'Saved idea').x;
+  const originalX = notePosition();
+  const noteBox = await noteNode.boundingBox();
+  const movedNote = savedHistory();
+  await page.mouse.move(noteBox.x + 70, noteBox.y + 35);
+  await page.mouse.down();
+  await page.mouse.move(noteBox.x + 105, noteBox.y + 35, { steps: 6 });
+  await page.mouse.up();
+  await movedNote;
+  const movedX = notePosition();
+  if (movedX === originalX) throw new Error('Canvas drag did not change position');
+  const undoMove = savedHistory();
+  await undo.click();
+  await undoMove;
+  if (notePosition() !== originalX) throw new Error('Canvas undo did not restore position');
+  const redoMove = savedHistory();
+  await redo.click();
+  await redoMove;
+  if (notePosition() !== movedX) throw new Error('Canvas redo did not restore the drag');
   const relationSaved = page.waitForResponse((response) => response.url().endsWith('/canvas') && response.request().method() === 'PUT' && response.ok());
   await page.locator('.react-flow__node', { hasText: 'Saved idea' }).locator('.react-flow__handle-right').dragTo(
     page.locator('.react-flow__node', { hasText: 'Conflict draft' }).locator('.react-flow__handle-left'), { force: true },
   );
   await relationSaved;
+  const undoEdge = savedHistory();
+  await page.keyboard.press('Control+z');
+  await undoEdge;
+  await page.locator('.react-flow__edge.relation-association').waitFor({ state: 'detached' });
+  const redoEdge = savedHistory();
+  await redo.click();
+  await redoEdge;
   await page.reload({ waitUntil: 'networkidle' });
   await page.getByRole('button', { name: 'Canvas', exact: true }).click();
+  if (await undo.isEnabled() || await redo.isEnabled()) throw new Error('Canvas history survived a reload');
   await page.locator('.react-flow__node', { hasText: 'Conflict draft' }).waitFor();
   await page.locator('.react-flow__node', { hasText: 'Saved idea' }).waitFor();
   if (await page.locator('.react-flow__edge.relation-association').count() !== 1) throw new Error('Canvas association did not persist');
@@ -272,6 +326,66 @@ try {
   if (!canvasSnapshot.nodes.some((node) => node.type === 'note' && node.text === 'Saved idea recovered')) {
     throw new Error('Canvas retry did not preserve the note draft');
   }
+  const noteInput = page.getByRole('textbox', { name: 'Nội dung ghi chú' });
+  const networkAlert = page.getByRole('alert').getByText(/Chưa kết nối được máy chủ/);
+  disconnectNextCanvasPut = true;
+  await noteInput.fill('Draft during network loss');
+  await networkAlert.waitFor();
+  if (await noteInput.inputValue() !== 'Draft during network loss') throw new Error('Network error lost the note draft');
+  const reconnectedSave = page.waitForResponse((response) => response.url().endsWith('/canvas') && response.request().method() === 'PUT' && response.ok());
+  await page.evaluate(() => window.dispatchEvent(new window.Event('online')));
+  await reconnectedSave;
+  await networkAlert.waitFor({ state: 'hidden' });
+  loseCanvasResponse = true;
+  await noteInput.fill('Already saved before disconnect');
+  await networkAlert.waitFor();
+  const committedVersion = canvasSnapshot.version;
+  await page.evaluate(() => window.dispatchEvent(new window.Event('online')));
+  await networkAlert.waitFor({ state: 'hidden' });
+  await page.waitForFunction(() => !window.sessionStorage.getItem('collabcanvas.canvas-draft.user-1.11111111-1111-4111-8111-111111111111'));
+  if (canvasSnapshot.version !== committedVersion) throw new Error('Lost response triggered a second Canvas write');
+
+  const publishedNote = canvasSnapshot.nodes.find((node) => node.text === 'Already saved before disconnect');
+  canvasSnapshot = { ...canvasSnapshot, version: String(Number(canvasSnapshot.version) + 1), nodes: canvasSnapshot.nodes.map((node) => node.id === publishedNote.id ? { ...node, text: 'Other editor saved first' } : node) };
+  await noteInput.fill('Conflicting draft stays here');
+  const conflictAlert = page.getByRole('alert').getByText(/Canvas đã thay đổi ở nơi khác/);
+  await conflictAlert.waitFor();
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Canvas', exact: true }).click();
+  await conflictAlert.waitFor();
+  await page.locator('.react-flow__node-sticky', { hasText: 'Conflicting draft stays here' }).waitFor();
+  if (!canvasSnapshot.nodes.some((node) => node.text === 'Other editor saved first')) throw new Error('Conflict overwrote the server snapshot');
+  await page.getByRole('alert').getByRole('button', { name: 'Tải bản mới, bỏ bản nháp' }).click();
+  await page.locator('.react-flow__node-sticky', { hasText: 'Other editor saved first' }).waitFor();
+  await page.getByRole('button', { name: 'Tìm công việc hoặc ghi chú', exact: true }).click();
+  const search = page.getByRole('textbox', { name: 'Tìm công việc hoặc ghi chú' });
+  await search.fill('editor saved first');
+  const searchResults = page.getByRole('region', { name: 'Kết quả trong dự án' });
+  await searchResults.getByRole('button', { name: 'Ghi chú', exact: true }).click();
+  await searchResults.getByRole('button', { name: /Other editor saved first/ }).click();
+  if (await page.getByRole('textbox', { name: 'Nội dung ghi chú' }).inputValue() !== 'Other editor saved first') throw new Error('Search opened the wrong Canvas note');
+  await page.getByRole('button', { name: 'Bảng công việc', exact: true }).click();
+  await search.fill('');
+  const referenceDate = new Date();
+  tasks[0].dueAt = new Date(referenceDate.getFullYear(), referenceDate.getMonth(), 15, 12).toISOString();
+  dependent.dueAt = new Date(referenceDate.getFullYear(), referenceDate.getMonth() + 1, 15, 12).toISOString();
+  await page.reload({ waitUntil: 'networkidle' });
+  await page.getByRole('button', { name: 'Lịch hạn chót', exact: true }).click();
+  const calendarRegion = page.getByRole('region').filter({ has: page.locator('#task-calendar-title') });
+  await calendarRegion.getByRole('button', { name: new RegExp(tasks[0].title) }).waitFor();
+  if (await calendarRegion.getByRole('button', { name: /Dependent task/ }).count()) throw new Error('Calendar leaked a task from another month');
+  if (process.env.COLLABCANVAS_SCREENSHOTS) await page.screenshot({ path: 'smoke-calendar-desktop.png', fullPage: true });
+  await page.getByRole('button', { name: 'Tuần', exact: true }).click();
+  const week = await page.locator('#task-calendar-title').textContent();
+  await page.getByRole('button', { name: 'Kỳ sau', exact: true }).click();
+  if (await page.locator('#task-calendar-title').textContent() === week) throw new Error('Calendar next week did not navigate');
+  await page.getByRole('button', { name: 'Tháng', exact: true }).click();
+  await page.getByRole('button', { name: 'Hôm nay', exact: true }).click();
+  const month = await page.locator('#task-calendar-title').textContent();
+  await page.getByRole('button', { name: 'Kỳ sau', exact: true }).click();
+  if (await page.locator('#task-calendar-title').textContent() === month) throw new Error('Calendar next month did not navigate');
+  await calendarRegion.getByRole('button', { name: /Dependent task/ }).waitFor();
+  if (await page.locator('#task-calendar-title').count() !== 1) throw new Error('Calendar title is missing');
   await page.getByRole('button', { name: 'Bảng công việc', exact: true }).click();
   workspace.role = 'viewer';
   await page.reload({ waitUntil: 'networkidle' });

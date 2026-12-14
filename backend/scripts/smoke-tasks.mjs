@@ -181,6 +181,107 @@ try {
   const clearedResponse = await write('PATCH', blockedUrl, owner.cookie, { version: '7', blockedReason: null });
   assert.equal(clearedResponse.status, 200);
   assert.equal((await clearedResponse.json()).blockedReason, null);
+  const notificationsPath = '/me/assignment-notifications';
+  const notifications = async (cookie) => {
+    const response = await fetch(`${base}${notificationsPath}`, { headers: { cookie } });
+    assert.equal(response.status, 200);
+    return response.json();
+  };
+  const repeated = await write('PUT', assigneesUrl, owner.cookie, { version: '8', userIds: [editor.id, owner.id] });
+  assert.equal(repeated.status, 200);
+  assert.equal((await write('PUT', assigneesUrl, owner.cookie, { version: '8', userIds: [editor.id, owner.id] })).status, 409);
+  const received = await notifications(editor.cookie);
+  assert.equal(received.unreadCount, 1);
+  assert.deepEqual(received.items.map((item) => [item.workspaceId, item.taskId]), [[workspaceId, first.id]]);
+  assert.equal((await notifications(owner.cookie)).items.length, 0);
+  assert.equal((await write('PATCH', `${base}${notificationsPath}/${received.items[0].id}/read`, outsider.cookie)).status, 404);
+  assert.equal((await write('PATCH', `${base}${notificationsPath}/${received.items[0].id}/read`, editor.cookie)).status, 200);
+  assert.equal((await notifications(editor.cookie)).unreadCount, 0);
+  // Verify B1: downgrading an assignee to viewer strips stale task_assignees cleanly
+  const downgrade = await write('PATCH', `${base}/workspaces/${workspaceId}/members/${editor.id}`, owner.cookie, { role: 'viewer' });
+  assert.equal(downgrade.status, 200);
+  const afterDowngradeTask = await (await fetch(taskUrl(workspaceId, first.id), { headers: { cookie: owner.cookie } })).json();
+  assert.deepEqual(afterDowngradeTask.assigneeIds, [owner.id]);
+  assert.equal((await write('PATCH', `${base}/workspaces/${workspaceId}/members/${editor.id}`, owner.cookie, { role: 'editor' })).status, 200);
+
+  // Verify B3: due=overdue excludes done tasks
+  const doneOverdueRes = await write('POST', `${base}/workspaces/${workspaceId}/tasks`, owner.cookie, {
+    title: 'Past due but already done',
+    status: 'done',
+    dueAt: '2020-01-01T00:00:00Z',
+  });
+  assert.equal(doneOverdueRes.status, 201);
+  const doneOverdue = await doneOverdueRes.json();
+  const overdueRes = await fetch(`${taskUrl(workspaceId)}?due=overdue`, { headers: { cookie: owner.cookie } });
+  assert.equal(overdueRes.status, 200);
+  assert.equal((await overdueRes.json()).items.some((item) => item.id === doneOverdue.id), false);
+
+  assert.equal((await write('DELETE', `${base}/workspaces/${workspaceId}/leave`, editor.cookie)).status, 200);
+  assert.equal((await notifications(editor.cookie)).items.length, 0);
+  const longDescription = 'Mô tả dài UTF-8: ' + 'ữ'.repeat(8500);
+  const longTaskResponse = await write('POST', `${base}/workspaces/${workspaceId}/tasks`, owner.cookie, {
+    title: 'Long description task',
+    description: longDescription,
+  });
+  assert.equal(longTaskResponse.status, 201);
+  assert.equal((await longTaskResponse.json()).description, longDescription);
+  assert.equal(
+    (await write('POST', `${base}/workspaces/${workspaceId}/tasks`, owner.cookie, {
+      title: 'Oversized payload task',
+      description: 'x'.repeat(140_000),
+    })).status,
+    413,
+  );
+
+  // Verify Workspace Labels CRUD, multi-tenant isolation, OCC task labels, and Due Reminders
+  const labelsUrl = `${base}/workspaces/${workspaceId}/labels`;
+  assert.equal((await fetch(labelsUrl)).status, 401);
+  assert.equal((await fetch(labelsUrl, { headers: { cookie: outsider.cookie } })).status, 404);
+  assert.equal((await write('POST', labelsUrl, viewer.cookie, { name: 'Bug', color: 'rose' })).status, 403);
+  assert.equal((await write('POST', labelsUrl, owner.cookie, { name: '  ', color: 'rose' })).status, 400);
+  assert.equal((await write('POST', labelsUrl, owner.cookie, { name: 'Bug', color: 'neon' })).status, 400);
+  const labelRes = await write('POST', labelsUrl, owner.cookie, { name: '  Frontend  ', color: 'teal' });
+  assert.equal(labelRes.status, 201);
+  const label = await labelRes.json();
+  assert.equal(label.name, 'Frontend');
+  assert.equal(label.color, 'teal');
+  // Case-insensitive duplicate rejection
+  assert.equal((await write('POST', labelsUrl, owner.cookie, { name: 'frontend', color: 'blue' })).status, 409);
+  const patchLabelRes = await write('PATCH', `${labelsUrl}/${label.id}`, owner.cookie, { name: 'UI Core', color: 'blue' });
+  assert.equal(patchLabelRes.status, 200);
+  assert.equal((await patchLabelRes.json()).name, 'UI Core');
+  const otherLabel = await (await write('POST', `${base}/workspaces/${otherWorkspaceId}/labels`, outsider.cookie, { name: 'Secret', color: 'purple' })).json();
+
+  const currentFirst = await (await fetch(taskUrl(workspaceId, first.id), { headers: { cookie: owner.cookie } })).json();
+  const taskLabelsUrl = `${taskUrl(workspaceId, first.id)}/labels`;
+  assert.equal((await write('PUT', taskLabelsUrl, viewer.cookie, { version: currentFirst.version, labelIds: [label.id] })).status, 403);
+  assert.equal((await write('PUT', taskLabelsUrl, owner.cookie, { version: currentFirst.version, labelIds: [otherLabel.id] })).status, 400);
+  const setLabelsRes = await write('PUT', taskLabelsUrl, owner.cookie, { version: currentFirst.version, labelIds: [label.id] });
+  assert.equal(setLabelsRes.status, 200);
+  const labeledTask = await setLabelsRes.json();
+  assert.deepEqual(labeledTask.labelIds, [label.id]);
+  assert.equal((await write('PUT', taskLabelsUrl, owner.cookie, { version: currentFirst.version, labelIds: [] })).status, 409);
+
+  const byLabelRes = await fetch(`${taskUrl(workspaceId)}?labelId=${label.id}`, { headers: { cookie: viewer.cookie } });
+  assert.equal(byLabelRes.status, 200);
+  assert.deepEqual((await byLabelRes.json()).items.map((item) => item.id), [first.id]);
+
+  // Verify Due Reminders (/api/me/due-reminders): live calculation, disappears when completed
+  const dueSoonIso = new Date(Date.now() + 2 * 60 * 60 * 1000).toISOString();
+  const dueTaskRes = await write('POST', taskUrl(workspaceId), owner.cookie, { title: 'Due in 2h task', dueAt: dueSoonIso });
+  assert.equal(dueTaskRes.status, 201);
+  const dueTask = await dueTaskRes.json();
+  await write('PUT', `${taskUrl(workspaceId, dueTask.id)}/assignees`, owner.cookie, { version: dueTask.version, userIds: [owner.id] });
+  const remindersBefore = await (await fetch(`${base}/me/due-reminders`, { headers: { cookie: owner.cookie } })).json();
+  assert.equal(remindersBefore.items.some((item) => item.taskId === dueTask.id && item.urgency === 'due_soon'), true);
+  await write('PATCH', taskUrl(workspaceId, dueTask.id), owner.cookie, { version: '2', status: 'done' });
+  const remindersAfter = await (await fetch(`${base}/me/due-reminders`, { headers: { cookie: owner.cookie } })).json();
+  assert.equal(remindersAfter.items.some((item) => item.taskId === dueTask.id), false);
+
+  assert.equal((await write('DELETE', `${labelsUrl}/${label.id}`, owner.cookie)).status, 200);
+  const afterLabelDelete = await (await fetch(taskUrl(workspaceId, first.id), { headers: { cookie: owner.cookie } })).json();
+  assert.deepEqual(afterLabelDelete.labelIds, []);
+
   console.log('Task smoke test passed against collabcanvas_test');
 } finally {
   if (connected) {

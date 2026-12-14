@@ -24,6 +24,8 @@ model activity_events {
 
   @@index([workspace_id, created_at(sort: Desc), id(sort: Desc)], map: "ix_activity_events_workspace_time")
   @@index([workspace_id, task_id, created_at(sort: Desc), id(sort: Desc)], map: "ix_activity_events_workspace_task_time")
+  @@index([workspace_id, actor_user_id, created_at(sort: Desc), id(sort: Desc)], map: "ix_activity_events_workspace_actor_time")
+  @@index([workspace_id, action, created_at(sort: Desc), id(sort: Desc)], map: "ix_activity_events_workspace_action_time")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -73,6 +75,8 @@ model canvas_nodes {
   note_color                                                                   String?               @db.VarChar(8)
   position_x                                                                   Decimal               @db.Decimal(12, 2)
   position_y                                                                   Decimal               @db.Decimal(12, 2)
+  width                                                                        Decimal?              @db.Decimal(12, 2)
+  height                                                                       Decimal?              @db.Decimal(12, 2)
   is_hidden                                                                    Boolean               @default(false)
   deleted_at                                                                   DateTime?             @db.Timestamptz(6)
   version                                                                      BigInt                @default(1)
@@ -140,6 +144,7 @@ model task_dependencies {
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model tasks {
+  assignment_notifications task_assignment_notifications[]
   id                                                                           String                 @id(map: "pk_tasks") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   workspace_id                                                                 String                 @db.Uuid
   title                                                                        String                 @db.VarChar(200)
@@ -165,6 +170,7 @@ model tasks {
   users_tasks_updated_by_user_idTousers                                        users?                 @relation("tasks_updated_by_user_idTousers", fields: [updated_by_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_tasks_updated_by_user_id")
   workspaces                                                                   workspaces             @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_tasks_workspace_id")
   taskComments                                                                 task_comments[]
+  task_labels                                                                  task_labels[]
 
   @@unique([workspace_id, id], map: "uq_tasks_workspace_id_id")
   @@index([workspace_id, due_at], map: "ix_tasks_workspace_due_at", where: raw("(((status)::text <> 'done'::text) AND (due_at IS NOT NULL))"))
@@ -177,6 +183,9 @@ model user_sessions {
   id                 String    @id(map: "pk_user_sessions") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   user_id            String    @db.Uuid
   refresh_token_hash String    @unique(map: "uq_user_sessions_refresh_token_hash") @db.VarChar(128)
+  user_agent         String?   @db.VarChar(512)
+  device_label       String?   @db.VarChar(120)
+  ip_address         String?   @db.VarChar(64)
   expires_at         DateTime  @db.Timestamptz(6)
   revoked_at         DateTime? @db.Timestamptz(6)
   last_used_at       DateTime? @db.Timestamptz(6)
@@ -184,6 +193,7 @@ model user_sessions {
   users              users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_user_sessions_user_id")
 
   @@index([user_id, expires_at], map: "ix_user_sessions_user_id_expires_at")
+  @@index([expires_at, revoked_at], map: "ix_user_sessions_cleanup")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
@@ -210,29 +220,50 @@ model users {
   workspace_members                                                  workspace_members[]
   taskComments                                                       task_comments[]
   commentMentions                                                    comment_mentions[]
+  canvas_snapshots                                                   canvas_snapshots[]
+  password_reset_tokens                                              password_reset_tokens[]
+  workspace_join_links                                               workspace_join_links[]
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
 model workspace_invitations {
   id                                                 String     @id(map: "pk_workspace_invitations") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
   workspace_id                                       String     @db.Uuid
-  invitee_user_id                                    String     @db.Uuid
+  invitee_user_id                                    String?    @db.Uuid
+  invitee_email                                      String     @db.VarChar(320)
+  token_hash                                         String?    @unique(map: "uq_workspace_invitations_token_hash") @db.VarChar(64)
   inviter_user_id                                    String     @db.Uuid
   role                                               String     @db.VarChar(16)
   status                                             String     @default("pending") @db.VarChar(16)
   expires_at                                         DateTime   @db.Timestamptz(6)
   responded_at                                       DateTime?  @db.Timestamptz(6)
   created_at                                         DateTime   @default(now()) @db.Timestamptz(6)
-  users_workspace_invitations_invitee_user_idTousers users      @relation("workspace_invitations_invitee_user_idTousers", fields: [invitee_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_workspace_invitations_invitee_user_id")
+  users_workspace_invitations_invitee_user_idTousers users?     @relation("workspace_invitations_invitee_user_idTousers", fields: [invitee_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_workspace_invitations_invitee_user_id")
   users_workspace_invitations_inviter_user_idTousers users      @relation("workspace_invitations_inviter_user_idTousers", fields: [inviter_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_workspace_invitations_inviter_user_id")
   workspaces                                         workspaces @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_workspace_invitations_workspace_id")
 
   @@unique([workspace_id, invitee_user_id], map: "uq_workspace_invitations_pending", where: raw("((status)::text = 'pending'::text)"))
+  @@unique([workspace_id, invitee_email], map: "uq_workspace_invitations_pending_email", where: raw("((status)::text = 'pending'::text)"))
+  @@index([workspace_id, created_at(sort: Desc), id(sort: Desc)], map: "ix_workspace_invitations_workspace_created")
   @@index([invitee_user_id, status, expires_at], map: "ix_workspace_invitations_invitee_status")
 }
 
 /// This table contains check constraints and requires additional setup for migrations. Visit https://pris.ly/d/check-constraints for more info.
+model task_assignment_notifications {
+  id           String            @id @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id String            @db.Uuid
+  task_id      String            @db.Uuid
+  user_id      String            @db.Uuid
+  created_at   DateTime          @default(now()) @db.Timestamptz(6)
+  read_at      DateTime?         @db.Timestamptz(6)
+  task         tasks             @relation(fields: [workspace_id, task_id], references: [workspace_id, id], onDelete: Cascade, onUpdate: NoAction, map: "fk_assignment_notifications_task")
+  member       workspace_members @relation(fields: [workspace_id, user_id], references: [workspace_id, user_id], onDelete: Cascade, onUpdate: NoAction, map: "fk_assignment_notifications_member")
+
+  @@index([user_id, created_at(sort: Desc), id(sort: Desc)], map: "ix_assignment_notifications_user_created")
+}
+
 model workspace_members {
+  assignment_notifications task_assignment_notifications[]
   workspace_id    String             @db.Uuid
   user_id         String             @db.Uuid
   role            String             @db.VarChar(16)
@@ -260,8 +291,37 @@ model workspaces {
   tasks                 tasks[]
   workspace_invitations workspace_invitations[]
   workspace_members     workspace_members[]
+  workspace_labels      workspace_labels[]
   taskComments          task_comments[]
   commentMentions       comment_mentions[]
+  canvas_snapshots      canvas_snapshots[]
+  workspace_join_links  workspace_join_links[]
+}
+
+model workspace_labels {
+  id           String        @id(map: "pk_workspace_labels") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id String        @db.Uuid
+  name         String        @db.VarChar(40)
+  color        String        @db.VarChar(16)
+  created_at   DateTime      @default(now()) @db.Timestamptz(6)
+  workspaces   workspaces    @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_workspace_labels_workspace_id")
+  task_labels  task_labels[]
+
+  @@unique([workspace_id, id], map: "uq_workspace_labels_workspace_id_id")
+  @@unique([workspace_id, name], map: "uq_workspace_labels_workspace_name")
+  @@index([workspace_id, created_at(sort: Asc), id(sort: Asc)], map: "ix_workspace_labels_workspace_created")
+}
+
+model task_labels {
+  workspace_id     String           @db.Uuid
+  task_id          String           @db.Uuid
+  label_id         String           @db.Uuid
+  created_at       DateTime         @default(now()) @db.Timestamptz(6)
+  tasks            tasks            @relation(fields: [workspace_id, task_id], references: [workspace_id, id], onDelete: Cascade, onUpdate: NoAction, map: "fk_task_labels_task")
+  workspace_labels workspace_labels @relation(fields: [workspace_id, label_id], references: [workspace_id, id], onDelete: Cascade, onUpdate: NoAction, map: "fk_task_labels_label")
+
+  @@id([workspace_id, task_id, label_id], map: "pk_task_labels")
+  @@index([workspace_id, label_id, task_id], map: "ix_task_labels_workspace_label")
 }
 
 model task_comments {
@@ -303,4 +363,45 @@ model comment_mentions {
 
   @@id([comment_id, mentioned_user_id], map: "pk_comment_mentions")
   @@index([mentioned_user_id, is_read, created_at(sort: Desc)], map: "ix_comment_mentions_user_unread", where: raw("(NOT is_read)"))
+}
+
+model canvas_snapshots {
+  id                 String     @id(map: "pk_canvas_snapshots") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id       String     @db.Uuid
+  canvas_version     BigInt
+  snapshot_json      Json
+  summary            String     @default("Snapshot") @db.VarChar(200)
+  created_by_user_id String     @db.Uuid
+  created_at         DateTime   @default(now()) @db.Timestamptz(6)
+  workspaces         workspaces @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_canvas_snapshots_workspace")
+  users              users      @relation(fields: [created_by_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_canvas_snapshots_creator")
+
+  @@index([workspace_id, created_at(sort: Desc), canvas_version(sort: Desc), id(sort: Desc)], map: "ix_canvas_snapshots_workspace_created")
+}
+
+model password_reset_tokens {
+  id         String    @id(map: "pk_password_reset_tokens") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  user_id    String    @db.Uuid
+  token_hash String    @unique(map: "uq_password_reset_tokens_hash") @db.VarChar(64)
+  expires_at DateTime  @db.Timestamptz(6)
+  used_at    DateTime? @db.Timestamptz(6)
+  created_at DateTime  @default(now()) @db.Timestamptz(6)
+  users      users     @relation(fields: [user_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_password_reset_tokens_user")
+
+  @@index([user_id, created_at(sort: Desc)], map: "ix_password_reset_tokens_user_created")
+}
+
+model workspace_join_links {
+  id                 String     @id(map: "pk_workspace_join_links") @default(dbgenerated("gen_random_uuid()")) @db.Uuid
+  workspace_id       String     @db.Uuid
+  token              String     @unique(map: "uq_workspace_join_links_token") @db.VarChar(64)
+  role               String     @db.VarChar(16)
+  created_by_user_id String     @db.Uuid
+  expires_at         DateTime   @db.Timestamptz(6)
+  revoked_at         DateTime?  @db.Timestamptz(6)
+  created_at         DateTime   @default(now()) @db.Timestamptz(6)
+  workspaces         workspaces @relation(fields: [workspace_id], references: [id], onDelete: Cascade, onUpdate: NoAction, map: "fk_workspace_join_links_workspace")
+  users              users      @relation(fields: [created_by_user_id], references: [id], onDelete: NoAction, onUpdate: NoAction, map: "fk_workspace_join_links_creator")
+
+  @@index([workspace_id, created_at(sort: Desc)], map: "ix_workspace_join_links_workspace_created")
 }

@@ -1,4 +1,4 @@
-import { Body, Controller, Delete, Get, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
+import { Body, Controller, Delete, Get, HttpCode, Param, ParseUUIDPipe, Patch, Post, Query, Req, UseGuards } from '@nestjs/common';
 import { AuthenticatedRequest, SessionGuard } from '../auth/session.guard';
 import { WorkspacesService } from './workspaces.service';
 
@@ -53,6 +53,16 @@ export class WorkspacesController {
     @Body() body: unknown,
   ) {
     return this.workspaces.update(request.currentUser.id, id, body);
+  }
+
+  @Post(':id/transfer-ownership')
+  @HttpCode(200)
+  transferOwnership(
+    @Req() request: AuthenticatedRequest,
+    @Param('id', new ParseUUIDPipe({ version: '4' })) id: string,
+    @Body() body: unknown,
+  ) {
+    return this.workspaces.transferOwnership(request.currentUser.id, id, body);
   }
 
   @Delete(':id/leave')

@@ -79,6 +79,65 @@ try {
   const final = await json(await request('GET', `${prefix}/canvas`, owner.cookie), 200);
   assert.equal(final.nodes.length, 3);
   assert.equal(final.edges.length, 2);
+
+  // Unified Trash & Detailed Filter & Batch/Parent Restore smoke checks
+  const standaloneNote = { id: randomUUID(), type: 'note', taskId: null, text: 'Alpha standalone idea', color: 'pink', x: 180, y: 120, hidden: false };
+  const canvasWithExtra = await json(await request('PUT', `${prefix}/canvas`, owner.cookie, { version: final.version, nodes: [...final.nodes, standaloneNote], edges: final.edges }), 200);
+  const highTask = await json(await request('POST', `${prefix}/tasks`, owner.cookie, { title: 'Zeta priority task', status: 'in_progress', priority: 'high', description: 'Urgent bugfix' }), 201);
+  const latestA = await json(await request('GET', `${prefix}/tasks/${a.id}`, owner.cookie), 200);
+  await json(await request('PATCH', `${prefix}/trash/tasks/${latestA.id}`, owner.cookie, { version: latestA.version, deleted: true }), 200);
+  await json(await request('PATCH', `${prefix}/trash/tasks/${highTask.id}`, owner.cookie, { version: highTask.version, deleted: true }), 200);
+  const canvasAfterTasks = await json(await request('GET', `${prefix}/canvas`, owner.cookie), 200);
+  await json(await request('PATCH', `${prefix}/trash/notes/${standaloneNote.id}`, owner.cookie, { version: canvasAfterTasks.version, deleted: true }), 200);
+
+  // Note `note` is attached to task `a` — also trash `note` itself so noteLink=blocked matches
+  const canvasAfterNote1 = await json(await request('GET', `${prefix}/canvas`, owner.cookie), 200);
+  await json(await request('PATCH', `${prefix}/trash/notes/${note.id}`, owner.cookie, { version: canvasAfterNote1.version, deleted: true }), 200);
+
+  const unified = await json(await request('GET', `${prefix}/trash`, owner.cookie), 200);
+  assert.deepEqual(unified.counts, { all: 4, tasks: 2, notes: 2 });
+  assert.equal(unified.items.length, 4);
+  assert.equal((await request('GET', `${prefix}/trash?type=invalid`, owner.cookie)).status, 400);
+  assert.equal((await request('GET', `${prefix}/trash?sort=invalid`, owner.cookie)).status, 400);
+
+  const byQuery = await json(await request('GET', `${prefix}/trash?query=Urgent`, owner.cookie), 200);
+  assert.deepEqual(byQuery.items.map((item) => item.id), [highTask.id]);
+
+  const byPriority = await json(await request('GET', `${prefix}/trash?type=all&priority=high&status=in_progress`, owner.cookie), 200);
+  assert.deepEqual(byPriority.items.map((item) => item.id), [highTask.id]);
+
+  const byColor = await json(await request('GET', `${prefix}/trash?type=all&noteColor=pink`, owner.cookie), 200);
+  assert.deepEqual(byColor.items.map((item) => item.id), [standaloneNote.id]);
+
+  const byBlocked = await json(await request('GET', `${prefix}/trash?type=all&noteLink=blocked`, owner.cookie), 200);
+  assert.deepEqual(byBlocked.items.map((item) => item.id), [note.id]);
+  assert.equal(byBlocked.items[0].parentTaskDeleted, true);
+
+  const byCreatorAndRange = await json(await request('GET', `${prefix}/trash?deletedBy=${owner.id}&deletedRange=today&sort=name_asc`, owner.cookie), 200);
+  assert.equal(byCreatorAndRange.items[0].id, latestA.id);
+
+  // Viewer cannot restore batch
+  assert.equal((await request('POST', `${prefix}/trash/restore-batch`, viewer.cookie, { items: [{ type: 'task', id: highTask.id }] })).status, 403);
+
+  // 1-click parent + blocked note restore AND bulk task+note restore
+  const batchRes = await json(await request('POST', `${prefix}/trash/restore-batch`, owner.cookie, {
+    items: [
+      { type: 'note', id: note.id, includeParentTask: true },
+      { type: 'task', id: highTask.id },
+      { type: 'note', id: standaloneNote.id },
+    ],
+    canvasVersion: unified.canvasVersion,
+  }), 200);
+  assert.equal(batchRes.restoredTaskIds.includes(latestA.id), true);
+  assert.equal(batchRes.restoredTaskIds.includes(highTask.id), true);
+  assert.equal(batchRes.restoredNoteIds.includes(note.id), true);
+  assert.equal(batchRes.restoredNoteIds.includes(standaloneNote.id), true);
+  assert.equal(batchRes.skipped.length, 0);
+
+  const afterBatch = await json(await request('GET', `${prefix}/trash`, owner.cookie), 200);
+  assert.deepEqual(afterBatch.counts, { all: 0, tasks: 0, notes: 0 });
+  assert.equal(afterBatch.items.length, 0);
+  assert.ok(canvasWithExtra);
   console.log('Trash smoke passed against collabcanvas_test');
 } finally {
   if (connected) {

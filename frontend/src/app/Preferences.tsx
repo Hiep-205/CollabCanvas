@@ -1,8 +1,9 @@
-import { createContext, useContext, useEffect, useMemo, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 
 const messages = {
   vi: {
+    taskPlanSection: 'Kế hoạch thực hiện',
     navZoomIn: 'Phóng to', navZoomOut: 'Thu nhỏ',
     navWorkspaces: 'Các không gian',
     navAssignedTasks: 'Công việc được giao',
@@ -54,19 +55,26 @@ const messages = {
     dashboardCreateAndOpen: 'Tạo không gian & Bắt đầu',
     owner: 'Chủ sở hữu',
     manageMembers: 'Quản lý thành viên', inviteMember: 'Mời thành viên', memberEmail: 'Email tài khoản', memberRole: 'Vai trò', sendInvitation: 'Gửi lời mời',
+    shareWorkspace: 'Chia sẻ', shareWorkspaceTitle: 'Chia sẻ dự án', workspaceAccess: 'Người có quyền truy cập', workspaceLinkTitle: 'Liên kết dự án', workspaceLinkHint: 'Chỉ thành viên đã có quyền mới mở được liên kết này.', copyWorkspaceLink: 'Sao chép liên kết dự án', workspaceLinkCopied: 'Đã sao chép liên kết dự án.', shareOwnerOnly: 'Chủ dự án quản lý lời mời và quyền truy cập.', shareRoleHint: 'Người chỉnh sửa có thể thay đổi nội dung. Người xem chỉ có quyền đọc.', createdInvitationTitle: 'Liên kết mời đã sẵn sàng',
     removeMember: 'Xóa khỏi nhóm', confirmRemoveMember: 'Xác nhận xóa', membersLoadFailed: 'Không tải được thành viên.', membersActionFailed: 'Không thể cập nhật thành viên. Hãy thử lại.',
     memberRoleUpdated: 'Đã cập nhật vai trò.', memberRemoved: 'Đã xóa thành viên khỏi nhóm.', memberInviteProcessed: 'Đã xử lý lời mời. Tài khoản hợp lệ sẽ nhận được lời mời.', membersEmpty: 'Chưa có thành viên.',
+    createInviteLink: 'Tạo liên kết mời', sentInvitations: 'Lời mời đã tạo', noSentInvitations: 'Chưa có lời mời.', invitePending: 'Đang chờ', inviteAccepted: 'Đã chấp nhận', inviteDeclined: 'Đã từ chối', inviteExpired: 'Đã hết hạn', inviteRevoked: 'Đã thu hồi',
+    copyInviteLink: 'Sao chép liên kết mời', inviteLinkCopied: 'Đã sao chép liên kết mời.', inviteShareHint: 'Tài khoản khớp email sẽ nhận ngay trong mục Lời mời; bạn cũng có thể gửi riêng liên kết này:', inviteRenew: 'Tạo lại liên kết', inviteRevoke: 'Thu hồi', inviteConflict: 'Người này đã là thành viên, đã có lời mời đang chờ hoặc lời mời đã đổi trạng thái.',
+    inviteAuthHint: 'Đăng nhập hoặc đăng ký bằng đúng email được mời để tiếp tục.', inviteWrongAccount: 'Lời mời dành cho email khác. Hãy đăng nhập bằng email được mời.', inviteUnavailable: 'Liên kết mời không còn hiệu lực. Hãy yêu cầu chủ dự án tạo lời mời mới.', inviteSwitchAccount: 'Đổi tài khoản', inviteInboxTitle: 'Lời mời tham gia dự án', inviteAcceptLink: 'Chấp nhận và mở dự án', inviteDeclineLink: 'Từ chối', inviteBackDashboard: 'Về tổng quan', inviteRetry: 'Thử lại', inviteOpenEmail: 'Soạn email mời',
     editor: 'Biên tập viên',
     viewer: 'Người xem',
     currentWorkspace: 'Không gian hiện tại', workspace: 'Đồ án 2', localSaved: 'Đã lưu cục bộ', saving: 'Đang lưu...', saveFailed: 'Lưu thất bại',
     serverSaved: 'Đã lưu trên máy chủ', loading: 'Đang tải...', loadFailed: 'Không tải được dữ liệu.', retry: 'Thử lại', taskConflict: 'Công việc đã thay đổi ở nơi khác. Đã tải bản mới; nội dung bạn đang sửa vẫn còn để thử lưu lại.',
     canvasConflict: 'Canvas đã thay đổi ở nơi khác. Bản nháp hiện tại được giữ trong phiên trình duyệt.', reloadCanvas: 'Tải bản mới, bỏ bản nháp',
+    canvasOffline: 'Chưa kết nối được máy chủ. Bản nháp vẫn còn trong tab này. Canvas sẽ thử lưu lại khi trình duyệt báo có mạng.',
+    canvasReadOnly: 'Bạn đang xem Canvas ở chế độ chỉ đọc.', canvasDraftReadOnly: 'Bạn đang ở chế độ chỉ đọc. Bản nháp chưa lưu vẫn còn trong tab này.',
     login: 'Đăng nhập', register: 'Đăng ký', displayName: 'Tên hiển thị', password: 'Mật khẩu', authFailed: 'Không thể đăng nhập hoặc đăng ký. Kiểm tra thông tin và thử lại.', logout: 'Đăng xuất', createWorkspace: 'Tạo không gian làm việc', workspaceName: 'Tên không gian', createFailed: 'Không thể tạo. Hãy thử lại.', canvasPrototype: 'Bản mẫu cục bộ',
     authLive: 'Cùng nhóm biến ý tưởng thành công việc', authIdea: 'Ý tưởng chính', authIdeaTitle: 'Ý tưởng UI Flow v2.0', authIdeaBody: 'Sắp xếp ý tưởng, kết nối công việc và theo dõi tiến độ trên cùng một không gian.', authSprint: 'Sprint 42', authPersonOne: 'Minh · Quản lý', authPersonTwo: 'An · Thiết kế', authPersonThree: 'Sarah · Phát triển', authSprintNote: 'Trong tầm Sprint', authSprintTitle: 'Cải tiến Canvas', authSprintBody: 'Làm rõ luồng kéo thả và kết nối công việc.', authBoard: 'BẢNG Ý TƯỞNG', authQuote: 'Một nơi để ý tưởng của nhóm trở thành công việc rõ ràng.', authAccount: 'Tài khoản', authWelcomeBack: 'Chào mừng trở lại!', authWelcomeNew: 'Bắt đầu cùng nhóm của bạn', authLoginIntro: 'Đăng nhập để tiếp tục không gian cộng tác của bạn.', authRegisterIntro: 'Tạo tài khoản để bắt đầu sắp xếp ý tưởng và công việc.', authNamePlaceholder: 'Tên của bạn', authWorkEmail: 'Email của bạn', authShowPassword: 'Hiện mật khẩu', authHidePassword: 'Ẩn mật khẩu', authPasswordHint: 'Dùng ít nhất 12 ký tự.', authCreateAccount: 'Tạo tài khoản', authEnterCanvas: 'Đăng nhập vào Canvas', authHaveAccount: 'Đã có tài khoản?', authNoAccount: 'Chưa có tài khoản?', authRegisterFree: 'Đăng ký miễn phí', authPrivateWorkspace: 'Không gian làm việc riêng tư',
     openDetails: 'Mở bảng chi tiết', closeDetails: 'Đóng bảng chi tiết', sampleAccount: 'Tài khoản mẫu', canvasTools: 'Công cụ canvas',
     addFromKanban: 'Thêm từ Kanban', noUnplacedTasks: 'Không có công việc nào cần đưa lên Canvas.',
     myTasksDescription: 'Chỉ hiển thị công việc được phân công cho bạn trong không gian hiện tại.',
     canvas: 'Canvas', addNote: 'Thêm ghi chú', addTask: 'Thêm công việc', fitView: 'Căn vừa nội dung', help: 'Trợ giúp',
+    canvasUndo: 'Hoàn tác', canvasRedo: 'Làm lại',
     kanban: 'Kanban', tasksTitle: 'Bảng công việc', emptyColumn: 'Chưa có công việc',
     taskTitleRequired: 'Nhập tiêu đề công việc trước khi thêm.',
     searchTasks: 'Tìm công việc', allPriorities: 'Mọi ưu tiên', lowPriority: 'Ưu tiên thấp', normalPriority: 'Ưu tiên thường', highPriority: 'Ưu tiên cao', allDueDates: 'Mọi hạn chót', overdue: 'Quá hạn', dueToday: 'Hôm nay', upcoming: 'Sắp tới', noDueDate: 'Chưa có hạn', dueDate: 'Hạn chót', completion: 'Hoàn thành', filterFailed: 'Không thể lọc công việc. Thử lại.', taskDescription: 'Mô tả', clearDate: 'Bỏ hạn chót',
@@ -74,12 +82,16 @@ const messages = {
     checklist: 'Các bước thực hiện', checklistPlaceholder: 'Thêm một bước', addChecklistItem: 'Thêm bước', removeChecklistItem: 'Xóa bước', checklistProgress: 'Tiến độ các bước',
     navigation: 'Điều hướng', projects: 'Dự án', whiteboard: 'Bảng trắng', tasksCount: 'công việc',
     workspaceNav: 'Không gian làm việc', myTasks: 'Công việc của tôi', members: 'Thành viên', files: 'Tệp', activity: 'Hoạt động', settings: 'Cài đặt',
-    showCollaboratorCursors: 'Hiện con trỏ của cộng tác viên',
-    showCollaboratorCursorsDescription: 'Hiển thị vị trí chuột và tên cộng tác viên trên Canvas.',
+    showCollaboratorCursors: 'Hiện viền thẻ đang chọn của cộng tác viên',
+    showCollaboratorCursorsDescription: 'Đánh dấu đường viền theo màu và tên cộng tác viên trên thẻ họ đang chọn ở Kanban và Canvas.',
     activityDescription: 'Lịch sử thay đổi công việc trong không gian làm việc.', activityFilterTask: 'Lọc theo công việc', activityAllTasks: 'Tất cả công việc', activityEmpty: 'Chưa có hoạt động nào.', activityLoadFailed: 'Không tải được hoạt động.', activityLoadMore: 'Xem thêm',
     activityTaskCreated: 'đã tạo', activityTaskUpdated: 'đã cập nhật', activityStatusChanged: 'đã đổi trạng thái', activityAssigneesChanged: 'đã thay đổi người thực hiện của', activityChecklistChanged: 'đã cập nhật các bước của', activityTaskTrashed: 'đã chuyển vào thùng rác', activityTaskRestored: 'đã khôi phục',
-    trash: 'Thùng rác', trashTasks: 'Công việc', trashNotes: 'Ghi chú', trashEmpty: 'Chưa có mục nào trong thùng rác.', restore: 'Khôi phục', moveToTrash: 'Chuyển vào thùng rác', trashFailed: 'Không thể cập nhật thùng rác. Hãy tải lại và thử lần nữa.', trashBusy: 'Đợi dữ liệu lưu xong trước khi chuyển vào thùng rác.', restoreParentFirst: 'Khôi phục công việc trước để khôi phục ghi chú này.', trashInfo: 'Các mục được giữ lại để khôi phục. Chưa có xóa vĩnh viễn.',
+    trash: 'Thùng rác', trashAll: 'Tất cả', trashTasks: 'Công việc', trashNotes: 'Ghi chú', trashEmpty: 'Chưa có mục nào trong thùng rác.', trashFilteredEmpty: 'Không tìm thấy mục nào khớp với bộ lọc hiện tại.', restore: 'Khôi phục', restoreWithParent: 'Khôi phục cả việc cha & ghi chú', restoreSelected: 'Khôi phục đã chọn', moveToTrash: 'Chuyển vào thùng rác', trashFailed: 'Không thể cập nhật thùng rác. Hãy tải lại và thử lần nữa.', trashBusy: 'Đợi dữ liệu lưu xong trước khi chuyển vào thùng rác.', restoreParentFirst: 'Cần khôi phục công việc cha trước để khôi phục ghi chú này.', trashInfo: 'Quản lý tập trung các công việc và ghi chú đã xóa mềm để khôi phục an toàn.',
+    trashSearchPlaceholder: 'Tìm theo tiêu đề, nội dung hoặc tên công việc gắn kèm...', trashItemType: 'Loại', trashDeletedRange: 'Thời gian xóa', trashRangeAll: 'Mọi lúc', trashRangeToday: 'Hôm nay', trashRange7d: '7 ngày qua', trashRange30d: '30 ngày qua', trashRangeOlder: 'Hơn 30 ngày', trashDeletedBy: 'Người xóa', trashAllMembers: 'Mọi thành viên', trashDeletedByMe: 'Do tôi xóa', trashSort: 'Sắp xếp', trashSortNewest: 'Mới xóa nhất', trashSortOldest: 'Xóa lâu nhất', trashSortName: 'Tên A → Z', trashAdvancedFilters: 'Bộ lọc nâng cao', trashResetFilters: 'Đặt lại', trashClearFilters: 'Xóa bộ lọc', trashTaskFilters: 'Thuộc tính công việc', trashNoteFilters: 'Thuộc tính ghi chú', trashAnyOption: 'Tất cả', trashNoteLink: 'Liên kết ghi chú', trashNoteStandalone: 'Ghi chú độc lập', trashNoteAttached: 'Gắn công việc', trashNoteBlocked: 'Đang chờ việc cha', trashSelectAll: 'Chọn tất cả trang này', trashSelectedCount: 'Đã chọn', trashClearSelection: 'Bỏ chọn', trashBatchPartial: 'Một số mục không thể khôi phục do xung đột phiên bản hoặc thiếu công việc cha.', trashBatchRestored: 'Đã khôi phục thành công các mục đã chọn.', trashAttachedTo: 'Gắn với',
     underDevelopment: 'Đang phát triển', dismissNotice: 'Đóng thông báo',
+    transferOwnership: 'Chuyển quyền sở hữu', confirmTransferOwnership: 'Xác nhận chuyển chủ sở hữu', transferOwnershipHint: 'Bạn sẽ chuyển thành Biên tập viên sau khi bàn giao quyền Chủ sở hữu.', ownershipTransferred: 'Đã chuyển quyền chủ sở hữu không gian làm việc.',
+    locateOnCanvas: 'Xem trên Canvas', onCanvasBadge: 'Trên Canvas',
+    attachments: 'Tệp đính kèm', uploadAttachment: 'Đính kèm tệp', attachmentDropHint: 'Kéo thả hoặc chọn ảnh, PDF, tài liệu (tối đa 10 MB)', attachmentEmpty: 'Chưa có tệp đính kèm nào.', attachmentUploading: 'Đang tải tệp lên...', attachmentDelete: 'Xóa tệp', attachmentDownload: 'Tải xuống', attachmentFailed: 'Không thể xử lý tệp đính kèm. Vui lòng kiểm tra định dạng hoặc dung lượng (≤ 10 MB).', attachmentNoteUnsavedHint: 'Đang đồng bộ ghi chú mới lên máy chủ trước khi đính kèm tệp...',
     zoomControls: 'Điều khiển thu phóng', zoomIn: 'Phóng to', zoomOut: 'Thu nhỏ',
     workspaceEyebrow: 'KHÔNG GIAN LÀM VIỆC', boardTitle: 'Bảng ý tưởng', canvasItems: 'mục trên canvas',
     detailsEyebrow: 'CHI TIẾT', note: 'Ghi chú', task: 'Công việc', inspector: 'Bảng điều khiển', clearSelection: 'Bỏ chọn',
@@ -95,6 +107,10 @@ const messages = {
     noSelection: 'Chưa chọn mục nào', unplaced: 'Chưa đặt lên canvas', allPlaced: 'Tất cả công việc đã có trên canvas.', placeOnCanvas: 'Đặt lên canvas',
     newNote: 'Ghi chú mới', newTask: 'Công việc mới', missingTask: 'Công việc không còn tồn tại',
     TODO: 'Cần làm', IN_PROGRESS: 'Đang làm', DONE: 'Hoàn thành',
+    myTasksOverdue: 'Quá hạn', myTasksToday: 'Hôm nay', myTasksUpcoming: 'Sắp tới', calendarView: 'Lịch hạn chót', calendarPrevious: 'Kỳ trước', calendarNext: 'Kỳ sau', calendarPeriod: 'Chế độ lịch', calendarMonth: 'Tháng', calendarWeek: 'Tuần', calendarNoDeadlines: 'Không có hạn chót trong khoảng này.',
+    workspaceSearchLabel: 'Tìm công việc hoặc ghi chú', workspaceSearchPlaceholder: 'Tìm công việc hoặc ghi chú...', workspaceSearchResults: 'Kết quả trong dự án', workspaceSearchAll: 'Tất cả', workspaceSearchTasks: 'Công việc', workspaceSearchNotes: 'Ghi chú', workspaceSearchEmpty: 'Không tìm thấy kết quả phù hợp.', workspaceSearchUntitledNote: 'Ghi chú chưa có nội dung',
+    sessionSettingsTitle: 'Phiên đăng nhập', sessionCurrent: 'Phiên hiện tại', sessionOther: 'Phiên đăng nhập khác', sessionCreated: 'Đăng nhập lúc', sessionLastUsed: 'Hoạt động gần nhất', sessionExpiresAt: 'Hết hạn lúc', sessionDeviceUnknown: 'Thiết bị không xác định', sessionIp: 'Địa chỉ IP', sessionRefresh: 'Làm mới', sessionRevoke: 'Đăng xuất phiên này', sessionRevokeOthers: 'Đăng xuất các phiên khác', sessionRevoked: 'Đã đăng xuất phiên đã chọn.', sessionNoOthers: 'Bạn chỉ đăng nhập ở phiên này.', sessionExpiredNotice: 'Phiên đăng nhập đã hết hạn hoặc bị đăng xuất. Vui lòng đăng nhập lại.', sessionSwitchedNotice: 'Tài khoản đã được đăng xuất hoặc chuyển đổi ở một tab khác.', sessionRevokeSelfConfirm: 'Bạn có chắc muốn đăng xuất khỏi phiên hiện tại?',
+    canvasGrid: 'Lưới Canvas', canvasGridDot: 'Lưới chấm', canvasGridSquare: 'Lưới ô vuông', canvasGridBlank: 'Không lưới', canvasGridHint: 'Áp dụng cho Canvas trên trình duyệt này.',
     taskComments: 'Bình luận',
     commentsPlaceholder: 'Viết bình luận hoặc @nhắc tên...',
     reply: 'Trả lời',
@@ -111,6 +127,10 @@ const messages = {
     notifications: 'Thông báo',
     unreadMentions: 'Chưa đọc',
     allMentions: 'Tất cả',
+    assignedTaskNotification: 'Bạn được giao công việc', olderAssignmentNotifications: 'Xem thêm thông báo giao việc',
+    emptyWorkspaceTitle: 'Bắt đầu dự án của bạn', emptyTaskHint: 'Tạo công việc đầu tiên để lên kế hoạch, hoặc ghi lại ý tưởng trên Canvas.', emptyCanvasTitle: 'Canvas chưa có nội dung', emptyCanvasHint: 'Thêm ghi chú đầu tiên để ghi lại ý tưởng của nhóm.', emptyWorkspaceReadOnly: 'Các mục sẽ xuất hiện khi thành viên có quyền chỉnh sửa thêm nội dung.',
+    firstTaskAction: 'Tạo công việc đầu tiên', firstNoteAction: 'Tạo ghi chú đầu tiên', openEmptyCanvas: 'Mở Canvas', inviteTeammateAction: 'Mời đồng đội',
+    createTaskDialog: 'Tạo công việc mới', newTaskName: 'Tên công việc', newTaskPlaceholder: 'Nhập tên công việc cần làm...', initialTaskStatus: 'Trạng thái ban đầu', submitNewTask: 'Tạo thẻ ngay',
     markAllRead: 'Đánh dấu tất cả đã đọc',
     noNotifications: 'Bạn chưa có thông báo nào.',
     mentionedYouIn: 'đã nhắc bạn trong',
@@ -120,8 +140,22 @@ const messages = {
     taskNotFoundLink: 'Không tìm thấy công việc theo liên kết hoặc công việc đã bị xóa.',
     lightMode: 'Chế độ sáng', darkMode: 'Chế độ tối', language: 'Ngôn ngữ',
     helpText: 'Chọn một node để chỉnh sửa. Kéo từ chấm tròn bên phải sang node khác để nối dây. Dữ liệu được lưu trên trình duyệt này.',
+    labels: 'Nhãn phân loại', allLabels: 'Mọi nhãn', manageLabels: 'Quản lý nhãn', createLabel: 'Tạo nhãn mới', editLabel: 'Sửa nhãn', deleteLabel: 'Xóa nhãn', labelNamePlaceholder: 'Tên nhãn (VD: Backend, Gấp...)', noLabelsYet: 'Chưa có nhãn nào trong không gian này.', labelDuplicateError: 'Tên nhãn đã tồn tại trong không gian này.', labelSaveError: 'Không thể lưu nhãn. Vui lòng thử lại.',
+    addFrame: 'Thêm khung nhóm', frame: 'Khung nhóm', frameTitle: 'Tiêu đề khung', frameColor: 'Màu khung', frameSize: 'Kích thước khung', frameWidth: 'Chiều rộng', frameHeight: 'Chiều cao', deleteFrame: 'Xóa khung nhóm', newFrameTitle: 'Khu vực nhóm mới', blue: 'Xanh dương', purple: 'Tím', slate: 'Xám đá',
+    multiSelectMode: 'Chế độ quét chọn nhiều mục (hoặc giữ Shift + kéo)', multiSelectedCount: 'mục đã chọn', alignHorizontal: 'Căn hàng ngang', alignVertical: 'Căn cột dọc', batchDeleteSelected: 'Xóa mục đã chọn', exportCanvasPng: 'Xuất ảnh PNG', exportPngSuccess: 'Đã xuất ảnh PNG bản vẽ Canvas.',
+    calendarQuickAdd: 'Tạo việc ngày', calendarQuickPlaceholder: 'Tên công việc...', calendarDragHint: 'Kéo thả thẻ giữa các ô ngày để dời hạn chót', calendarDropToClear: 'Thả vào đây để bỏ hạn chót',
+    templateHeading: 'Mẫu khởi tạo không gian', templateBlankTitle: 'Không gian trống', templateBlankDesc: 'Bắt đầu tự do từ bảng Kanban và Canvas trắng.', templateSprintTitle: 'Sprint Phần mềm', templateSprintDesc: 'Tạo sẵn nhãn kỹ thuật, 4 việc mẫu, khung kiến trúc & dây phụ thuộc.', templateLaunchTitle: 'Ra mắt Sản phẩm', templateLaunchDesc: 'Tạo sẵn lộ trình Go-To-Market, nhãn chiến dịch & bản đồ Canvas.',
+    commandPaletteOpen: 'Mở bảng lệnh nhanh (Ctrl+K)', commandPalettePlaceholder: 'Tìm công việc, ghi chú, không gian hoặc gõ lệnh...', commandPaletteEmpty: 'Không tìm thấy lệnh hoặc mục phù hợp.', commandGroupActions: 'Thao tác nhanh', commandGroupNavigation: 'Chuyển chế độ xem', commandGroupTasks: 'Công việc trong không gian', commandGroupNotes: 'Ghi chú & Khung trên Canvas', commandGroupWorkspaces: 'Chuyển không gian làm việc',
+    cmdNewTask: 'Tạo công việc mới', cmdNewNote: 'Tạo ghi chú mới trên Canvas', cmdNewFrame: 'Tạo khung nhóm mới trên Canvas', cmdExportCsv: 'Xuất danh sách công việc ra CSV', cmdExportPng: 'Xuất bản vẽ Canvas ra ảnh PNG', cmdToggleTheme: 'Chuyển đổi giao diện Sáng / Tối', cmdToggleLocale: 'Chuyển đổi ngôn ngữ Tiếng Việt / English',
+    analytics: 'Phân tích', analyticsTitle: 'Phân tích tiến độ & Khối lượng', analyticsSubtitle: 'Tổng hợp thời gian thực về hiệu suất, điểm nghẽn và phân bổ nguồn lực trong không gian làm việc.', analyticsCompletionRate: 'Tỷ lệ hoàn thành', analyticsActiveTasks: 'Đang triển khai', analyticsOverdueTasks: 'Quá hạn chót', analyticsBottlenecks: 'Điểm nghẽn tiến độ', analyticsByStatus: 'Phân bổ theo trạng thái', analyticsByPriority: 'Phân bổ theo mức ưu tiên', analyticsByLabel: 'Phân bổ theo nhãn', analyticsMemberWorkload: 'Tải công việc theo thành viên', exportTasksCsv: 'Xuất báo cáo CSV',
+    activityFilterActor: 'Thành viên', activityAllActors: 'Mọi thành viên', activityFilterAction: 'Hành động', activityAllActions: 'Mọi hành động', activityOpenTask: 'Mở thẻ', activityLabelsChanged: 'đã cập nhật nhãn của', activityCommentCreated: 'đã bình luận trong', activityAttachmentUploaded: 'đã đính kèm tệp vào',
+    dueRemindersSection: 'Nhắc hạn công việc của bạn', dueReminderOverdue: 'Đã quá hạn', dueReminderSoon: 'Sắp đến hạn (< 24h)',
+    canvasHistoryTitle: 'Lịch sử phiên bản Canvas', canvasHistoryButton: 'Lịch sử', canvasHistoryEmpty: 'Chưa có mốc lịch sử nào được lưu.', canvasHistoryRestore: 'Khôi phục', canvasHistoryRestoring: 'Đang khôi phục...', canvasHistoryRestoreHint: 'Khôi phục sẽ tạo một phiên bản mới cho toàn bộ thành viên đang mở.', canvasHistoryVersion: 'Phiên bản', canvasHistoryNodes: 'node', canvasHistoryEdges: 'cạnh', canvasHistoryError: 'Không thể tải hoặc khôi phục lịch sử Canvas.',
+    forgotPasswordLink: 'Quên mật khẩu?', forgotPasswordTitle: 'Đặt lại mật khẩu', forgotPasswordIntro: 'Nhập email tài khoản để nhận liên kết đặt lại mật khẩu.', forgotPasswordSubmit: 'Gửi liên kết đặt lại', forgotPasswordSent: 'Nếu email tồn tại trong hệ thống, liên kết đặt lại đã được tạo.', resetPasswordTitle: 'Tạo mật khẩu mới', resetPasswordSubmit: 'Cập nhật mật khẩu mới', resetPasswordSuccess: 'Đặt lại mật khẩu thành công. Bạn có thể đăng nhập lại.', resetPasswordInvalid: 'Liên kết đặt lại mật khẩu không hợp lệ hoặc đã hết hạn.', backToLogin: 'Quay lại đăng nhập',
+    joinLinkTitle: 'Liên kết mời nhóm (ai có link đều vào được)', joinLinkHint: 'Gửi một liên kết chung cho cả nhóm. Người nhận chỉ cần bấm vào link hoặc dán vào Dashboard để tham gia ngay.', joinLinkCreate: 'Bật liên kết mời nhóm', joinLinkRotate: 'Đổi link mới', joinLinkRevoke: 'Tắt liên kết', joinLinkCopy: 'Sao chép link nhóm', joinLinkCopied: 'Đã sao chép liên kết mời nhóm.', joinLinkRevoked: 'Đã tắt liên kết mời nhóm. Các đường dẫn cũ không còn hiệu lực.', joinLinkInactive: 'Liên kết mời nhóm đang tắt. Bật để tạo link dùng chung cho cả nhóm.', joinLinkExpires: 'Hết hạn', joinByLinkTitle: 'Tham gia bằng liên kết / mã mời', joinByLinkPlaceholder: 'Dán liên kết #/join/..., #/invite/... hoặc mã mời', joinByLinkButton: 'Tham gia', joinByLinkInvalid: 'Liên kết hoặc mã mời không hợp lệ, đã hết hạn hoặc đã bị thu hồi.', joinWorkspaceTitle: 'Tham gia không gian làm việc', joinWorkspaceAction: 'Tham gia ngay', joinWorkspaceAlreadyMember: 'Bạn đã là thành viên của không gian này.', joinWorkspaceOpen: 'Mở không gian', joinAuthHint: 'Đăng nhập hoặc đăng ký tài khoản để tham gia không gian làm việc qua liên kết mời.',
   },
   en: {
+    taskPlanSection: 'Plan and ownership',
     navZoomIn: 'Zoom in', navZoomOut: 'Zoom out',
     navWorkspaces: 'Workspaces',
     navAssignedTasks: 'Assigned to me',
@@ -173,19 +207,26 @@ const messages = {
     dashboardCreateAndOpen: 'Create workspace & start',
     owner: 'Owner',
     manageMembers: 'Manage members', inviteMember: 'Invite member', memberEmail: 'Account email', memberRole: 'Role', sendInvitation: 'Send invitation',
+    shareWorkspace: 'Share', shareWorkspaceTitle: 'Share project', workspaceAccess: 'People with access', workspaceLinkTitle: 'Project link', workspaceLinkHint: 'Only people who already have access can open this link.', copyWorkspaceLink: 'Copy project link', workspaceLinkCopied: 'Project link copied.', shareOwnerOnly: 'The project owner manages invitations and access.', shareRoleHint: 'Editors can change content. Viewers can only read it.', createdInvitationTitle: 'Invitation link ready',
     removeMember: 'Remove member', confirmRemoveMember: 'Confirm removal', membersLoadFailed: 'Could not load members.', membersActionFailed: 'Could not update member. Please retry.',
     memberRoleUpdated: 'Role updated.', memberRemoved: 'Member removed.', memberInviteProcessed: 'Invitation processed. Eligible accounts will receive it.', membersEmpty: 'No members yet.',
+    createInviteLink: 'Create invitation link', sentInvitations: 'Created invitations', noSentInvitations: 'No invitations yet.', invitePending: 'Pending', inviteAccepted: 'Accepted', inviteDeclined: 'Declined', inviteExpired: 'Expired', inviteRevoked: 'Revoked',
+    copyInviteLink: 'Copy invitation link', inviteLinkCopied: 'Invitation link copied.', inviteShareHint: 'Matching accounts will also see this in Invitations; send this link privately to:', inviteRenew: 'Create a new link', inviteRevoke: 'Revoke', inviteConflict: 'This person is already a member, already has a pending invitation, or the invitation status changed.',
+    inviteAuthHint: 'Sign in or register with the invited email address to continue.', inviteWrongAccount: 'This invitation is for another email address. Sign in with the invited email.', inviteUnavailable: 'This invitation link is no longer valid. Ask the workspace owner for a new invitation.', inviteSwitchAccount: 'Switch account', inviteInboxTitle: 'Workspace invitation', inviteAcceptLink: 'Accept and open workspace', inviteDeclineLink: 'Decline', inviteBackDashboard: 'Back to dashboard', inviteRetry: 'Try again', inviteOpenEmail: 'Compose invitation email',
     editor: 'Editor',
     viewer: 'Viewer',
     currentWorkspace: 'Current workspace', workspace: 'Project 2', localSaved: 'Saved locally', saving: 'Saving...', saveFailed: 'Save failed',
     serverSaved: 'Saved on server', loading: 'Loading...', loadFailed: 'Could not load data.', retry: 'Retry', taskConflict: 'This task changed elsewhere. The latest version is loaded; your draft is kept so you can retry.',
     canvasConflict: 'Canvas changed elsewhere. Your draft remains in this browser session.', reloadCanvas: 'Load latest, discard draft',
+    canvasOffline: 'The server is unreachable. Your draft remains in this tab. Canvas will retry when the browser comes back online.',
+    canvasReadOnly: 'You have view-only access to this canvas.', canvasDraftReadOnly: 'You have view-only access. Your unsaved draft is still in this tab.',
     login: 'Sign in', register: 'Register', displayName: 'Display name', password: 'Password', authFailed: 'Could not sign in or register. Check your details and try again.', logout: 'Sign out', createWorkspace: 'Create workspace', workspaceName: 'Workspace name', createFailed: 'Could not create. Please retry.', canvasPrototype: 'Local prototype',
     authLive: 'Turn ideas into work together', authIdea: 'Main idea', authIdeaTitle: 'UI Flow v2.0', authIdeaBody: 'Organize ideas, connect tasks, and track progress in one shared space.', authSprint: 'Sprint 42', authPersonOne: 'Minh · Lead', authPersonTwo: 'An · Design', authPersonThree: 'Sarah · Development', authSprintNote: 'In this sprint', authSprintTitle: 'Improve Canvas', authSprintBody: 'Clarify drag-and-drop and task connections.', authBoard: 'IDEA BOARD', authQuote: 'One place for your team\'s ideas to become clear next steps.', authAccount: 'Account', authWelcomeBack: 'Welcome back!', authWelcomeNew: 'Start with your team', authLoginIntro: 'Sign in to continue to your collaborative workspace.', authRegisterIntro: 'Create an account to organize your ideas and tasks.', authNamePlaceholder: 'Your name', authWorkEmail: 'Your email', authShowPassword: 'Show password', authHidePassword: 'Hide password', authPasswordHint: 'Use at least 12 characters.', authCreateAccount: 'Create account', authEnterCanvas: 'Sign in to Canvas', authHaveAccount: 'Already have an account?', authNoAccount: 'New here?', authRegisterFree: 'Register for free', authPrivateWorkspace: 'Private workspace',
     openDetails: 'Open details', closeDetails: 'Close details', sampleAccount: 'Sample account', canvasTools: 'Canvas tools',
     addFromKanban: 'Add from Kanban', noUnplacedTasks: 'All tasks are already on the canvas.',
     myTasksDescription: 'Only tasks assigned to you in the current workspace are shown.',
     canvas: 'Canvas', addNote: 'Add note', addTask: 'Add task', fitView: 'Fit to content', help: 'Help',
+    canvasUndo: 'Undo', canvasRedo: 'Redo',
     kanban: 'Kanban', tasksTitle: 'Task board', emptyColumn: 'No tasks yet',
     taskTitleRequired: 'Enter a task title before adding it.',
     searchTasks: 'Search tasks', allPriorities: 'All priorities', lowPriority: 'Low priority', normalPriority: 'Normal priority', highPriority: 'High priority', allDueDates: 'All due dates', overdue: 'Overdue', dueToday: 'Today', upcoming: 'Upcoming', noDueDate: 'No due date', dueDate: 'Due date', completion: 'Complete', filterFailed: 'Could not filter tasks. Retry.', taskDescription: 'Description', clearDate: 'Remove due date',
@@ -193,12 +234,16 @@ const messages = {
     checklist: 'Checklist', checklistPlaceholder: 'Add a step', addChecklistItem: 'Add step', removeChecklistItem: 'Remove step', checklistProgress: 'Checklist progress',
     navigation: 'Navigation', projects: 'Projects', whiteboard: 'Whiteboard', tasksCount: 'tasks',
     workspaceNav: 'Workspace', myTasks: 'My tasks', members: 'Members', files: 'Files', activity: 'Activity', settings: 'Settings',
-    showCollaboratorCursors: 'Show collaborator cursors',
-    showCollaboratorCursorsDescription: 'Show collaborators’ cursor positions and names on the canvas.',
+    showCollaboratorCursors: 'Show collaborator card selections',
+    showCollaboratorCursorsDescription: 'Highlight cards currently selected by teammates with their color border and name tag on Kanban and Canvas.',
     activityDescription: 'Task changes in this workspace.', activityFilterTask: 'Filter by task', activityAllTasks: 'All tasks', activityEmpty: 'No activity yet.', activityLoadFailed: 'Could not load activity.', activityLoadMore: 'Load more',
     activityTaskCreated: 'created', activityTaskUpdated: 'updated', activityStatusChanged: 'changed the status of', activityAssigneesChanged: 'changed the assignees of', activityChecklistChanged: 'updated the checklist of', activityTaskTrashed: 'moved to trash', activityTaskRestored: 'restored',
-    trash: 'Trash', trashTasks: 'Tasks', trashNotes: 'Notes', trashEmpty: 'Trash is empty.', restore: 'Restore', moveToTrash: 'Move to trash', trashFailed: 'Could not update trash. Reload and try again.', trashBusy: 'Wait for changes to save before moving this item to trash.', restoreParentFirst: 'Restore the task before restoring this note.', trashInfo: 'Items are kept for recovery. Permanent deletion is not available yet.',
+    trash: 'Trash', trashAll: 'All', trashTasks: 'Tasks', trashNotes: 'Notes', trashEmpty: 'Trash is empty.', trashFilteredEmpty: 'No items match the current filters.', restore: 'Restore', restoreWithParent: 'Restore task & note', restoreSelected: 'Restore selected', moveToTrash: 'Move to trash', trashFailed: 'Could not update trash. Reload and try again.', trashBusy: 'Wait for changes to save before moving this item to trash.', restoreParentFirst: 'Restore the parent task before restoring this note.', trashInfo: 'Unified recovery center for soft-deleted tasks and canvas notes.',
+    trashSearchPlaceholder: 'Search by title, note text, or linked task...', trashItemType: 'Type', trashDeletedRange: 'Deleted time', trashRangeAll: 'Anytime', trashRangeToday: 'Today', trashRange7d: 'Last 7 days', trashRange30d: 'Last 30 days', trashRangeOlder: 'Older than 30 days', trashDeletedBy: 'Deleted by', trashAllMembers: 'Anyone', trashDeletedByMe: 'Deleted by me', trashSort: 'Sort', trashSortNewest: 'Newest deleted', trashSortOldest: 'Oldest deleted', trashSortName: 'Name A → Z', trashAdvancedFilters: 'More filters', trashResetFilters: 'Reset', trashClearFilters: 'Clear filters', trashTaskFilters: 'Task properties', trashNoteFilters: 'Note properties', trashAnyOption: 'Any', trashNoteLink: 'Note link', trashNoteStandalone: 'Standalone note', trashNoteAttached: 'Linked to task', trashNoteBlocked: 'Blocked by parent task', trashSelectAll: 'Select all on page', trashSelectedCount: 'Selected', trashClearSelection: 'Deselect', trashBatchPartial: 'Some items could not be restored due to a version conflict or deleted parent task.', trashBatchRestored: 'Selected items restored.', trashAttachedTo: 'Linked to',
     underDevelopment: 'Coming soon', dismissNotice: 'Dismiss notice',
+    transferOwnership: 'Transfer ownership', confirmTransferOwnership: 'Confirm ownership transfer', transferOwnershipHint: 'You will become an Editor after transferring ownership.', ownershipTransferred: 'Workspace ownership transferred.',
+    locateOnCanvas: 'View on Canvas', onCanvasBadge: 'On Canvas',
+    attachments: 'Attachments', uploadAttachment: 'Attach file', attachmentDropHint: 'Drop or choose images, PDF, or docs (up to 10 MB)', attachmentEmpty: 'No attachments yet.', attachmentUploading: 'Uploading file...', attachmentDelete: 'Remove file', attachmentDownload: 'Download', attachmentFailed: 'Could not process attachment. Check file type or size (≤ 10 MB).', attachmentNoteUnsavedHint: 'Syncing new note to server before attaching files...',
     zoomControls: 'Zoom controls', zoomIn: 'Zoom in', zoomOut: 'Zoom out',
     workspaceEyebrow: 'WORKSPACE', boardTitle: 'Idea board', canvasItems: 'items on canvas',
     detailsEyebrow: 'DETAILS', note: 'Note', task: 'Task', inspector: 'Inspector', clearSelection: 'Clear selection',
@@ -214,6 +259,10 @@ const messages = {
     noSelection: 'Nothing selected', unplaced: 'Not on canvas', allPlaced: 'All tasks are on the canvas.', placeOnCanvas: 'Place on canvas',
     newNote: 'New note', newTask: 'New task', missingTask: 'Task no longer exists',
     TODO: 'To do', IN_PROGRESS: 'In progress', DONE: 'Done',
+    myTasksOverdue: 'Overdue', myTasksToday: 'Today', myTasksUpcoming: 'Upcoming', calendarView: 'Deadline calendar', calendarPrevious: 'Previous period', calendarNext: 'Next period', calendarPeriod: 'Calendar view', calendarMonth: 'Month', calendarWeek: 'Week', calendarNoDeadlines: 'No deadlines in this period.',
+    workspaceSearchLabel: 'Search tasks or notes', workspaceSearchPlaceholder: 'Search tasks or notes...', workspaceSearchResults: 'Project search results', workspaceSearchAll: 'All', workspaceSearchTasks: 'Tasks', workspaceSearchNotes: 'Notes', workspaceSearchEmpty: 'No matching results.', workspaceSearchUntitledNote: 'Empty note',
+    sessionSettingsTitle: 'Sign-in sessions', sessionCurrent: 'Current session', sessionOther: 'Other sign-in session', sessionCreated: 'Signed in', sessionLastUsed: 'Last active', sessionExpiresAt: 'Expires', sessionDeviceUnknown: 'Unknown device', sessionIp: 'IP address', sessionRefresh: 'Refresh', sessionRevoke: 'Sign out this session', sessionRevokeOthers: 'Sign out other sessions', sessionRevoked: 'Selected sessions signed out.', sessionNoOthers: 'This is your only active session.', sessionExpiredNotice: 'Your session expired or was signed out. Please sign in again.', sessionSwitchedNotice: 'Signed out or switched account in another tab.', sessionRevokeSelfConfirm: 'Sign out of this current session?',
+    canvasGrid: 'Canvas grid', canvasGridDot: 'Dot grid', canvasGridSquare: 'Square grid', canvasGridBlank: 'No grid', canvasGridHint: 'Applies to Canvas in this browser.',
     taskComments: 'Comments',
     commentsPlaceholder: 'Write a comment or @mention...',
     reply: 'Reply',
@@ -230,6 +279,10 @@ const messages = {
     notifications: 'Notifications',
     unreadMentions: 'Unread',
     allMentions: 'All',
+    assignedTaskNotification: 'You were assigned', olderAssignmentNotifications: 'See older assignments',
+    emptyWorkspaceTitle: 'Get started with your project', emptyTaskHint: 'Create your first task to plan the work, or capture an idea on Canvas.', emptyCanvasTitle: 'Your canvas is empty', emptyCanvasHint: 'Add your first note to capture an idea for the team.', emptyWorkspaceReadOnly: 'Items will appear when a member with edit access adds them.',
+    firstTaskAction: 'Create first task', firstNoteAction: 'Create first note', openEmptyCanvas: 'Open Canvas', inviteTeammateAction: 'Invite teammates',
+    createTaskDialog: 'Create a task', newTaskName: 'Task title', newTaskPlaceholder: 'Enter a task title...', initialTaskStatus: 'Initial status', submitNewTask: 'Create task',
     markAllRead: 'Mark all as read',
     noNotifications: 'No notifications yet.',
     mentionedYouIn: 'mentioned you in',
@@ -239,12 +292,26 @@ const messages = {
     taskNotFoundLink: 'Task not found from link or it has been deleted.',
     lightMode: 'Light mode', darkMode: 'Dark mode', language: 'Language',
     helpText: 'Select a node to edit it. Drag from the right handle to another node to connect them. Data is saved in this browser.',
+    labels: 'Labels', allLabels: 'All labels', manageLabels: 'Manage labels', createLabel: 'Create label', editLabel: 'Edit label', deleteLabel: 'Delete label', labelNamePlaceholder: 'Label name (e.g. Backend, Urgent...)', noLabelsYet: 'No labels in this workspace yet.', labelDuplicateError: 'A label with this name already exists.', labelSaveError: 'Could not save label. Please retry.',
+    addFrame: 'Add spatial frame', frame: 'Frame', frameTitle: 'Frame title', frameColor: 'Frame color', frameSize: 'Frame dimensions', frameWidth: 'Width', frameHeight: 'Height', deleteFrame: 'Delete frame', newFrameTitle: 'New group section', blue: 'Blue', purple: 'Purple', slate: 'Slate',
+    multiSelectMode: 'Box multi-select mode (or hold Shift + drag)', multiSelectedCount: 'selected', alignHorizontal: 'Align row', alignVertical: 'Align column', batchDeleteSelected: 'Remove selected', exportCanvasPng: 'Export PNG', exportPngSuccess: 'Exported Canvas snapshot as PNG.',
+    calendarQuickAdd: 'Add task on', calendarQuickPlaceholder: 'Task title...', calendarDragHint: 'Drag tasks across days to reschedule due dates', calendarDropToClear: 'Drop here to clear due date',
+    templateHeading: 'Starter template', templateBlankTitle: 'Blank workspace', templateBlankDesc: 'Start fresh with an empty Kanban board and Canvas.', templateSprintTitle: 'Software Sprint', templateSprintDesc: 'Pre-loaded with engineering labels, 4 sprint tasks, spatial frame & dependencies.', templateLaunchTitle: 'Product Launch', templateLaunchDesc: 'Pre-loaded with Go-To-Market tasks, campaign labels & launch map.',
+    commandPaletteOpen: 'Open command palette (Ctrl+K)', commandPalettePlaceholder: 'Search tasks, notes, workspaces, or run a command...', commandPaletteEmpty: 'No matching commands or items.', commandGroupActions: 'Quick actions', commandGroupNavigation: 'Switch view', commandGroupTasks: 'Tasks in workspace', commandGroupNotes: 'Canvas notes & frames', commandGroupWorkspaces: 'Switch workspace',
+    cmdNewTask: 'Create new task', cmdNewNote: 'Add new sticky note on Canvas', cmdNewFrame: 'Add new spatial frame on Canvas', cmdExportCsv: 'Export tasks to CSV', cmdExportPng: 'Export Canvas to PNG image', cmdToggleTheme: 'Toggle Light / Dark theme', cmdToggleLocale: 'Switch language Vietnamese / English',
+    analytics: 'Analytics', analyticsTitle: 'Progress & Workload Analytics', analyticsSubtitle: 'Live breakdown of delivery velocity, bottlenecks, and team workload distribution.', analyticsCompletionRate: 'Completion rate', analyticsActiveTasks: 'In progress', analyticsOverdueTasks: 'Overdue', analyticsBottlenecks: 'Bottlenecks', analyticsByStatus: 'Breakdown by status', analyticsByPriority: 'Breakdown by priority', analyticsByLabel: 'Breakdown by label', analyticsMemberWorkload: 'Team member workload', exportTasksCsv: 'Export CSV',
+    activityFilterActor: 'Member', activityAllActors: 'All members', activityFilterAction: 'Action', activityAllActions: 'All actions', activityOpenTask: 'Open task', activityLabelsChanged: 'updated labels on', activityCommentCreated: 'commented on', activityAttachmentUploaded: 'attached a file to',
+    dueRemindersSection: 'Your deadline reminders', dueReminderOverdue: 'Overdue', dueReminderSoon: 'Due within 24h',
+    canvasHistoryTitle: 'Canvas Version History', canvasHistoryButton: 'History', canvasHistoryEmpty: 'No snapshots recorded yet.', canvasHistoryRestore: 'Restore', canvasHistoryRestoring: 'Restoring...', canvasHistoryRestoreHint: 'Restoring creates a new Canvas version and syncs all active viewers.', canvasHistoryVersion: 'Version', canvasHistoryNodes: 'nodes', canvasHistoryEdges: 'edges', canvasHistoryError: 'Failed to load or restore Canvas history.',
+    forgotPasswordLink: 'Forgot password?', forgotPasswordTitle: 'Reset password', forgotPasswordIntro: 'Enter your account email to receive a password reset link.', forgotPasswordSubmit: 'Send reset link', forgotPasswordSent: 'If the email is registered, a password reset link has been generated.', resetPasswordTitle: 'Set a new password', resetPasswordSubmit: 'Update password', resetPasswordSuccess: 'Password updated successfully. You can now sign in.', resetPasswordInvalid: 'Reset link is invalid or has expired.', backToLogin: 'Back to sign in',
+    joinLinkTitle: 'Group join link (anyone with the link)', joinLinkHint: 'Share one reusable link with your team. Anyone signed in can open or paste it on the Dashboard to join immediately.', joinLinkCreate: 'Enable group join link', joinLinkRotate: 'Rotate link', joinLinkRevoke: 'Disable link', joinLinkCopy: 'Copy join link', joinLinkCopied: 'Group join link copied.', joinLinkRevoked: 'Group join link disabled. Previous links no longer work.', joinLinkInactive: 'Group join link is off. Enable it to generate a reusable team link.', joinLinkExpires: 'Expires', joinByLinkTitle: 'Join with a link or invite code', joinByLinkPlaceholder: 'Paste a #/join/..., #/invite/... link or code', joinByLinkButton: 'Join', joinByLinkInvalid: 'This join link or code is invalid, expired, or has been revoked.', joinWorkspaceTitle: 'Join workspace', joinWorkspaceAction: 'Join now', joinWorkspaceAlreadyMember: 'You are already a member of this workspace.', joinWorkspaceOpen: 'Open workspace', joinAuthHint: 'Sign in or create an account to join this workspace via the shared link.',
   },
 } as const;
 
 export type TranslationKey = keyof typeof messages.vi;
 type Locale = keyof typeof messages;
 type Theme = 'light' | 'dark';
+type CanvasGrid = 'dot' | 'square' | 'blank';
 type Preferences = {
   locale: Locale;
   setLocale: (locale: Locale) => void;
@@ -252,6 +319,8 @@ type Preferences = {
   setTheme: (theme: Theme) => void;
   showCursors: boolean;
   setShowCursors: (show: boolean) => void;
+  canvasGrid: CanvasGrid;
+  setCanvasGrid: (grid: CanvasGrid) => void;
   t: (key: TranslationKey) => string;
 };
 
@@ -264,6 +333,10 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     return saved === 'light' || saved === 'dark' ? saved : 'dark';
   });
   const [showCursors, setShowCursors] = useState(() => localStorage.getItem('collabcanvas.showCursors') !== 'false');
+  const [canvasGrid, setCanvasGrid] = useState<CanvasGrid>(() => {
+    const saved = localStorage.getItem('collabcanvas.canvasGrid');
+    return saved === 'square' || saved === 'blank' ? saved : 'dot';
+  });
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -279,10 +352,13 @@ export function PreferencesProvider({ children }: { children: ReactNode }) {
     localStorage.setItem('collabcanvas.showCursors', String(showCursors));
   }, [showCursors]);
 
+  useEffect(() => { localStorage.setItem('collabcanvas.canvasGrid', canvasGrid); }, [canvasGrid]);
+
+  const t = useCallback((key: TranslationKey) => messages[locale][key], [locale]);
   const value = useMemo(() => ({
-    locale, setLocale, theme, setTheme, showCursors, setShowCursors,
-    t: (key: TranslationKey) => messages[locale][key],
-  }), [locale, theme, showCursors]);
+    locale, setLocale, theme, setTheme, showCursors, setShowCursors, canvasGrid, setCanvasGrid,
+    t,
+  }), [locale, theme, showCursors, canvasGrid, t]);
   return <PreferencesContext.Provider value={value}>{children}</PreferencesContext.Provider>;
 }
 

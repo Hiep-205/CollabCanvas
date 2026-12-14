@@ -1,5 +1,10 @@
 import { Injectable, OnModuleDestroy, OnModuleInit } from '@nestjs/common';
 
+export type SelectionTarget = {
+  nodeId: string | null;
+  taskId: string | null;
+};
+
 export type MemberPresence = {
   userId: string;
   displayName: string;
@@ -15,6 +20,14 @@ export type PresenceStateItem = {
   email: string;
   role: string;
   isOnline: boolean;
+  selection: SelectionTarget | null;
+};
+
+type SocketEntry = {
+  workspaceId: string;
+  userId: string;
+  selection: SelectionTarget | null;
+  selectionUpdatedAt: number;
 };
 
 @Injectable()
@@ -22,14 +35,14 @@ export class PresenceService implements OnModuleInit, OnModuleDestroy {
   // workspaceId -> (userId -> MemberPresence)
   private readonly workspacePresence = new Map<string, Map<string, MemberPresence>>();
 
-  // socketId -> { workspaceId, userId }
-  private readonly socketMap = new Map<string, { workspaceId: string; userId: string }>();
+  // socketId -> { workspaceId, userId, selection, selectionUpdatedAt }
+  private readonly socketMap = new Map<string, SocketEntry>();
 
   private sweeperInterval: NodeJS.Timeout | null = null;
   private onSweepChangeCallback?: (workspaceId: string) => void;
 
   onModuleInit(): void {
-    // 30-second sweeper loop to clean up zombie / half-open sockets
+    // 30-second sweeper loop to clean up zombie / half-open sockets after 90s idle
     this.sweeperInterval = setInterval(() => {
       this.sweepZombieSockets();
     }, 30_000);
@@ -75,12 +88,13 @@ export class PresenceService implements OnModuleInit, OnModuleDestroy {
     member.socketIds.add(socketId);
     member.lastPing = Date.now();
     member.role = role; // update latest role if changed
-    this.socketMap.set(socketId, { workspaceId, userId: user.id });
+    this.socketMap.set(socketId, { workspaceId, userId: user.id, selection: null, selectionUpdatedAt: 0 });
   }
 
-  removeSocket(socketId: string): { workspaceId: string; memberLeft: boolean } | null {
+  removeSocket(socketId: string): { workspaceId: string; memberLeft: boolean; selectionChanged: boolean } | null {
     const entry = this.socketMap.get(socketId);
     if (!entry) return null;
+    const hadSelection = Boolean(entry.selection);
     this.socketMap.delete(socketId);
 
     const { workspaceId, userId } = entry;
@@ -102,16 +116,47 @@ export class PresenceService implements OnModuleInit, OnModuleDestroy {
       this.workspacePresence.delete(workspaceId);
     }
 
-    return { workspaceId, memberLeft };
+    return { workspaceId, memberLeft, selectionChanged: hadSelection };
   }
 
-  heartbeat(workspaceId: string, userId: string): void {
-    const membersMap = this.workspacePresence.get(workspaceId);
-    if (!membersMap) return;
-    const member = membersMap.get(userId);
-    if (member) {
-      member.lastPing = Date.now();
+  setSelection(
+    socketId: string,
+    selection: SelectionTarget | null,
+  ): { workspaceId: string; changed: boolean } | null {
+    const entry = this.socketMap.get(socketId);
+    if (!entry) return null;
+    const normalized: SelectionTarget | null =
+      selection && (selection.nodeId || selection.taskId)
+        ? { nodeId: selection.nodeId ?? null, taskId: selection.taskId ?? null }
+        : null;
+    const prev = entry.selection;
+    const same =
+      (prev === null && normalized === null) ||
+      (prev !== null &&
+        normalized !== null &&
+        prev.nodeId === normalized.nodeId &&
+        prev.taskId === normalized.taskId);
+
+    entry.selection = normalized;
+    entry.selectionUpdatedAt = normalized ? Date.now() : 0;
+    this.heartbeat(entry.workspaceId, entry.userId, socketId);
+    return { workspaceId: entry.workspaceId, changed: !same };
+  }
+
+  hasSocket(socketId: string): boolean {
+    return this.socketMap.has(socketId);
+  }
+
+  heartbeat(workspaceId: string, userId: string, socketId?: string): boolean {
+    if (socketId && !this.socketMap.has(socketId)) {
+      return false;
     }
+    const membersMap = this.workspacePresence.get(workspaceId);
+    if (!membersMap) return false;
+    const member = membersMap.get(userId);
+    if (!member) return false;
+    member.lastPing = Date.now();
+    return true;
   }
 
   getMemberRole(workspaceId: string, userId: string): string | null {
@@ -131,18 +176,28 @@ export class PresenceService implements OnModuleInit, OnModuleDestroy {
     if (!membersMap) return [];
     const result: PresenceStateItem[] = [];
     for (const member of membersMap.values()) {
+      let latestSelection: SelectionTarget | null = null;
+      let latestAt = -1;
+      for (const sId of member.socketIds) {
+        const entry = this.socketMap.get(sId);
+        if (entry?.selection && entry.selectionUpdatedAt >= latestAt) {
+          latestSelection = entry.selection;
+          latestAt = entry.selectionUpdatedAt;
+        }
+      }
       result.push({
         userId: member.userId,
         displayName: member.displayName,
         email: member.email,
         role: member.role,
         isOnline: member.socketIds.size > 0,
+        selection: latestSelection,
       });
     }
     return result;
   }
 
-  sweepZombieSockets(timeoutMs = 30_000): string[] {
+  sweepZombieSockets(timeoutMs = 90_000): string[] {
     const now = Date.now();
     const affectedWorkspaces: string[] = [];
 

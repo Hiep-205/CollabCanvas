@@ -12,7 +12,7 @@ const testUrl = databaseUrl.toString();
 const port = '3102';
 const origin = 'http://localhost:5173';
 const base = `http://127.0.0.1:${port}/api`;
-const emails = [0, 1, 2, 3].map(() => `workspace-${randomUUID()}@example.test`);
+const emails = [0, 1, 2, 3, 4].map(() => `workspace-${randomUUID()}@example.test`);
 const password = 'Long-test-password-123!';
 const server = spawn(process.execPath, ['dist/main.js'], {
   cwd: process.cwd(),
@@ -77,6 +77,7 @@ async function inboxItems(cookie) {
 const client = new pg.Client({ connectionString: testUrl });
 let connected = false;
 let workspaceId;
+let transferWorkspaceId;
 try {
   await ready();
   await client.connect();
@@ -179,10 +180,192 @@ try {
   assert.equal((await fetch(`${base}${rolePath}`, { method: 'DELETE', headers: { origin, cookie: ownerCookie } })).status, 200);
   assert.equal((await fetch(`${base}${rolePath}`, { method: 'DELETE', headers: { origin, cookie: ownerCookie } })).status, 404);
   assert.equal((await fetch(`${base}/workspaces/${workspaceId}`, { headers: { cookie: outsiderCookie } })).status, 404);
+  const sentPath = `/workspaces/${workspaceId}/invitations`;
+  const invitationRequest = (path, cookie, method = 'GET', body) => fetch(`${base}${path}`, {
+    method, headers: { origin, ...(cookie ? { cookie } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const createLink = (email) => invitationRequest(`${sentPath}/links`, ownerCookie, 'POST', { email, role: 'editor' });
+  const useLink = (action, token, cookie) => invitationRequest(`/invitations/links/${action}`, cookie, 'POST', { token });
+  const sentItems = async () => {
+    const response = await invitationRequest(sentPath, ownerCookie);
+    assert.equal(response.status, 200);
+    return (await response.json()).items;
+  };
+  assert.equal((await invitationRequest(sentPath, viewerCookie)).status, 403);
+  const linkResponse = await createLink(emails[4]);
+  assert.equal(linkResponse.status, 201);
+  const { token: originalToken } = await linkResponse.json();
+  assert.equal((await createLink(emails[4].toUpperCase())).status, 409);
+  const pending = (await sentItems()).find((item) => item.email === emails[4]);
+  assert.equal(pending?.status, 'pending');
+  assert.equal(Object.hasOwn(pending, 'token'), false);
+  assert.equal((await useLink('preview', originalToken)).status, 401);
+  assert.equal((await useLink('accept', originalToken, outsiderCookie)).status, 403);
+  const newUserCookie = await register(emails[4]);
+  const initialInbox = await inboxItems(newUserCookie);
+  assert.equal(initialInbox.length, 1);
+  assert.equal(initialInbox[0].id, pending.id);
+  const renewed = await invitationRequest(`${sentPath}/${pending.id}/renew`, ownerCookie, 'POST');
+  assert.equal(renewed.status, 200);
+  const { token } = await renewed.json();
+  assert.notEqual(token, originalToken);
+  assert.equal((await inboxItems(newUserCookie)).length, 1);
+  assert.equal((await useLink('preview', originalToken, newUserCookie)).status, 404);
+  const preview = await useLink('preview', token, newUserCookie);
+  assert.equal(preview.status, 200);
+  assert.equal((await preview.json()).workspace.name, workspace.name);
+  assert.equal((await useLink('accept', token, newUserCookie)).status, 200);
+  assert.equal((await useLink('accept', token, newUserCookie)).status, 200);
+  assert.equal((await inboxItems(newUserCookie)).length, 0);
+  const joined = await invitationRequest(`/workspaces/${workspaceId}`, newUserCookie);
+  assert.equal((await joined.json()).role, 'editor');
+  assert.equal((await sentItems()).find((item) => item.id === pending.id).status, 'accepted');
+  const revokedResponse = await createLink(emails[1]);
+  assert.equal(revokedResponse.status, 201);
+  const revoked = (await sentItems()).find((item) => item.email === emails[1] && item.status === 'pending');
+  assert.equal((await inboxItems(outsiderCookie)).some((item) => item.id === revoked.id), true);
+  assert.equal((await invitationRequest(`${sentPath}/${revoked.id}`, ownerCookie, 'DELETE')).status, 204);
+  assert.equal((await inboxItems(outsiderCookie)).some((item) => item.id === revoked.id), false);
+  assert.equal((await useLink('accept', (await revokedResponse.json()).token, outsiderCookie)).status, 404);
+  assert.equal((await sentItems()).find((item) => item.id === revoked.id).status, 'revoked');
+
+  const expiredResponse = await createLink(emails[1]);
+  assert.equal(expiredResponse.status, 201);
+  const expired = (await sentItems()).find((item) => item.email === emails[1] && item.status === 'pending');
+  await client.query("UPDATE workspace_invitations SET expires_at = created_at + interval '1 microsecond' WHERE id = $1", [expired.id]);
+  assert.equal((await useLink('accept', (await expiredResponse.json()).token, outsiderCookie)).status, 404);
+  assert.equal((await inboxItems(outsiderCookie)).some((item) => item.id === expired.id), false);
+  assert.equal((await sentItems()).find((item) => item.id === expired.id).status, 'expired');
+  const renewedExpired = await invitationRequest(`${sentPath}/${expired.id}/renew`, ownerCookie, 'POST');
+  assert.equal(renewedExpired.status, 200);
+  const { token: renewedExpiredToken } = await renewedExpired.json();
+  assert.equal((await sentItems()).find((item) => item.id === expired.id).status, 'pending');
+  assert.equal((await inboxItems(outsiderCookie)).some((item) => item.id === expired.id), true);
+  assert.equal((await respond(outsiderCookie, expired.id, 'accept')).status, 200);
+  assert.equal((await sentItems()).find((item) => item.id === expired.id).status, 'accepted');
+  const postInboxLinkPreview = await useLink('preview', renewedExpiredToken, outsiderCookie);
+  assert.equal(postInboxLinkPreview.status, 200);
+  assert.equal((await postInboxLinkPreview.json()).accepted, true);
+  assert.equal((await fetch(`${base}${rolePath}`, { method: 'DELETE', headers: { origin, cookie: ownerCookie } })).status, 200);
+
+  const declineResponse = await createLink(emails[1]);
+  assert.equal(declineResponse.status, 201);
+  assert.equal((await useLink('decline', (await declineResponse.json()).token, outsiderCookie)).status, 200);
+  assert.equal((await invitationRequest(`/workspaces/${workspaceId}`, outsiderCookie)).status, 404);
+  assert.equal((await sentItems()).some((item) => item.email === emails[1] && item.status === 'declined'), true);
+
+  const transferWsResponse = await createWorkspace(ownerCookie, { name: 'Ownership transfer test' });
+  assert.equal(transferWsResponse.status, 201);
+  transferWorkspaceId = (await transferWsResponse.json()).id;
+  const transferInvite = await invite(ownerCookie, transferWorkspaceId, emails[1], 'editor');
+  assert.equal(transferInvite.status, 202);
+  const transferInviteId = (await inboxItems(outsiderCookie)).find((item) => item.workspace.id === transferWorkspaceId)?.id;
+  assert.ok(transferInviteId);
+  assert.equal((await respond(outsiderCookie, transferInviteId, 'accept')).status, 200);
+
+  const ownerUserId = (await client.query('SELECT id FROM users WHERE email = $1', [emails[0]])).rows[0].id;
+  const targetUserId = (await client.query('SELECT id FROM users WHERE email = $1', [emails[1]])).rows[0].id;
+  const transferPath = `/workspaces/${transferWorkspaceId}/transfer-ownership`;
+
+  assert.equal((await invitationRequest(transferPath, outsiderCookie, 'POST', { targetUserId: ownerUserId })).status, 403);
+  assert.equal((await invitationRequest(transferPath, ownerCookie, 'POST', { targetUserId: 'not-a-uuid' })).status, 400);
+  assert.equal((await invitationRequest(transferPath, ownerCookie, 'POST', { targetUserId: ownerUserId })).status, 400);
+  assert.equal((await invitationRequest(transferPath, ownerCookie, 'POST', { targetUserId: randomUUID() })).status, 404);
+
+  const transferSuccess = await invitationRequest(transferPath, ownerCookie, 'POST', { targetUserId });
+  assert.equal(transferSuccess.status, 200);
+  assert.deepEqual(await transferSuccess.json(), { previousOwnerId: ownerUserId, newOwnerId: targetUserId });
+
+  const newOwnerWorkspace = await invitationRequest(`/workspaces/${transferWorkspaceId}`, outsiderCookie);
+  assert.equal(newOwnerWorkspace.status, 200);
+  assert.equal((await newOwnerWorkspace.json()).role, 'owner');
+
+  const formerOwnerWorkspace = await invitationRequest(`/workspaces/${transferWorkspaceId}`, ownerCookie);
+  assert.equal(formerOwnerWorkspace.status, 200);
+  assert.equal((await formerOwnerWorkspace.json()).role, 'editor');
+
+  assert.equal((await invitationRequest(`/workspaces/${transferWorkspaceId}/leave`, ownerCookie, 'DELETE')).status, 200);
+  assert.equal((await invitationRequest(`/workspaces/${transferWorkspaceId}`, ownerCookie)).status, 404);
+  assert.equal((await invitationRequest(`/workspaces/${transferWorkspaceId}`, outsiderCookie, 'DELETE')).status, 200);
+
+  // Verify Starter Templates seeding (labels, tasks, spatial frame, notes, dependencies)
+  assert.equal((await createWorkspace(ownerCookie, { name: 'Bad template', template: 'unknown' })).status, 400);
+  const templatedRes = await createWorkspace(ownerCookie, { name: 'Sprint Starter', template: 'software_sprint', locale: 'vi' });
+  assert.equal(templatedRes.status, 201);
+  const templatedWs = await templatedRes.json();
+  const seededLabels = await (await fetch(`${base}/workspaces/${templatedWs.id}/labels`, { headers: { cookie: ownerCookie } })).json();
+  assert.equal(seededLabels.items.length, 4);
+  const seededCanvas = await (await fetch(`${base}/workspaces/${templatedWs.id}/canvas`, { headers: { cookie: ownerCookie } })).json();
+  assert.equal(seededCanvas.nodes.some((n) => n.type === 'frame' && n.width === 980), true);
+  assert.equal(seededCanvas.edges.some((e) => e.kind === 'dependency'), true);
+  assert.equal((await invitationRequest(`/workspaces/${templatedWs.id}`, ownerCookie, 'DELETE')).status, 200);
+
+  // Verify V012 shareable group join links (#/join/<token>)
+  const joinLinkPath = `/workspaces/${workspaceId}/join-link`;
+  assert.equal((await invitationRequest(joinLinkPath, viewerCookie)).status, 403);
+  assert.equal((await invitationRequest(joinLinkPath, viewerCookie, 'POST', { role: 'editor' })).status, 403);
+  const initialJoinLinkRes = await invitationRequest(joinLinkPath, ownerCookie);
+  assert.equal(initialJoinLinkRes.status, 200);
+  assert.equal((await initialJoinLinkRes.json()).link, null);
+
+  assert.equal((await invitationRequest(joinLinkPath, ownerCookie, 'POST', { role: 'owner' })).status, 400);
+  const createdJoinRes = await invitationRequest(joinLinkPath, ownerCookie, 'POST', { role: 'editor' });
+  assert.equal(createdJoinRes.status, 201);
+  const createdJoinLink = await createdJoinRes.json();
+  assert.equal(createdJoinLink.role, 'editor');
+  assert.match(createdJoinLink.token, /^[A-Za-z0-9_-]{43}$/);
+
+  const fetchedJoinLinkRes = await invitationRequest(joinLinkPath, ownerCookie);
+  assert.equal(fetchedJoinLinkRes.status, 200);
+  assert.equal((await fetchedJoinLinkRes.json()).link?.token, createdJoinLink.token);
+
+  assert.equal((await invitationRequest('/join-links/preview', undefined, 'POST', { token: createdJoinLink.token })).status, 401);
+  assert.equal((await invitationRequest('/join-links/preview', outsiderCookie, 'POST', { token: 'bad-token' })).status, 400);
+
+  // Accept full #/join/<token> URL as well as raw token
+  const fullJoinUrl = `http://localhost:5173/#/join/${createdJoinLink.token}`;
+  const joinPreviewRes = await invitationRequest('/join-links/preview', outsiderCookie, 'POST', { token: fullJoinUrl });
+  assert.equal(joinPreviewRes.status, 200);
+  const joinPreview = await joinPreviewRes.json();
+  assert.equal(joinPreview.workspace.id, workspaceId);
+  assert.equal(joinPreview.role, 'editor');
+  assert.equal(joinPreview.alreadyMember, false);
+
+  const joinActionRes = await invitationRequest('/join-links/join', outsiderCookie, 'POST', { token: fullJoinUrl });
+  assert.equal(joinActionRes.status, 200);
+  const joinAction = await joinActionRes.json();
+  assert.equal(joinAction.role, 'editor');
+  assert.equal(joinAction.alreadyMember, false);
+  assert.equal((await (await invitationRequest(`/workspaces/${workspaceId}`, outsiderCookie)).json()).role, 'editor');
+
+  // Existing owner using join link must keep owner role (no downgrade)
+  const ownerJoinRes = await invitationRequest('/join-links/join', ownerCookie, 'POST', { token: createdJoinLink.token });
+  assert.equal(ownerJoinRes.status, 200);
+  const ownerJoin = await ownerJoinRes.json();
+  assert.equal(ownerJoin.role, 'owner');
+  assert.equal(ownerJoin.alreadyMember, true);
+
+  // Rotate invalidates previous token
+  const rotatedJoinRes = await invitationRequest(joinLinkPath, ownerCookie, 'POST', { role: 'viewer' });
+  assert.equal(rotatedJoinRes.status, 201);
+  const rotatedJoinLink = await rotatedJoinRes.json();
+  assert.notEqual(rotatedJoinLink.token, createdJoinLink.token);
+  assert.equal(rotatedJoinLink.role, 'viewer');
+  assert.equal((await invitationRequest('/join-links/preview', outsiderCookie, 'POST', { token: createdJoinLink.token })).status, 404);
+  assert.equal((await invitationRequest('/join-links/preview', outsiderCookie, 'POST', { token: rotatedJoinLink.token })).status, 200);
+
+  // Revoke invalidates active token
+  assert.equal((await invitationRequest(joinLinkPath, viewerCookie, 'DELETE')).status, 403);
+  assert.equal((await invitationRequest(joinLinkPath, ownerCookie, 'DELETE')).status, 204);
+  assert.equal((await (await invitationRequest(joinLinkPath, ownerCookie)).json()).link, null);
+  assert.equal((await invitationRequest('/join-links/preview', outsiderCookie, 'POST', { token: rotatedJoinLink.token })).status, 404);
+
   console.log('Workspace smoke test passed against collabcanvas_test');
 } finally {
   if (connected) {
     if (workspaceId) await client.query('DELETE FROM workspaces WHERE id = $1', [workspaceId]);
+    if (transferWorkspaceId) await client.query('DELETE FROM workspaces WHERE id = $1', [transferWorkspaceId]);
     await client.query('DELETE FROM users WHERE email = ANY($1::text[])', [emails]);
     await client.end();
   }

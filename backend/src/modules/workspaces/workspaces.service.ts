@@ -1,10 +1,15 @@
 import { BadRequestException, ForbiddenException, Injectable, NotFoundException } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service';
 import { WorkspaceGateway } from '../realtime/workspace.gateway';
+import { seedWorkspaceTemplate, WORKSPACE_TEMPLATES, WorkspaceTemplate } from './workspace-templates';
 
 const PAGE_SIZE = 20;
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 
-function parseWorkspace(body: unknown): { name: string; description: string | null } {
+function parseWorkspace(
+  body: unknown,
+  allowTemplate = false,
+): { name: string; description: string | null; template: WorkspaceTemplate; locale: 'vi' | 'en' } {
   if (!body || typeof body !== 'object' || Array.isArray(body)) {
     throw new BadRequestException('Invalid request body');
   }
@@ -17,7 +22,27 @@ function parseWorkspace(body: unknown): { name: string; description: string | nu
   }
   const description = typeof value.description === 'string' ? value.description.trim() : null;
   if (description && description.length > 2000) throw new BadRequestException('Description is too long');
-  return { name: value.name.trim(), description: description || null };
+
+  let template: WorkspaceTemplate = 'blank';
+  let locale: 'vi' | 'en' = 'vi';
+  if (allowTemplate) {
+    if (value.template !== undefined) {
+      if (!WORKSPACE_TEMPLATES.includes(value.template as WorkspaceTemplate)) {
+        throw new BadRequestException('Invalid workspace template');
+      }
+      template = value.template as WorkspaceTemplate;
+    }
+    if (value.locale !== undefined) {
+      if (value.locale !== 'vi' && value.locale !== 'en') {
+        throw new BadRequestException('Invalid locale');
+      }
+      locale = value.locale;
+    }
+  } else if (value.template !== undefined) {
+    throw new BadRequestException('Template can only be set on workspace creation');
+  }
+
+  return { name: value.name.trim(), description: description || null, template, locale };
 }
 
 function workspaceResult(workspace: {
@@ -54,11 +79,20 @@ export class WorkspacesService {
     if (memberId === userId) throw new BadRequestException('Owner cannot change own role');
     const role = body && typeof body === 'object' && !Array.isArray(body) ? (body as Record<string, unknown>).role : undefined;
     if (role !== 'editor' && role !== 'viewer') throw new BadRequestException('Role must be editor or viewer');
-    const updated = await this.prisma.workspace_members.updateMany({
-      where: { workspace_id: workspaceId, user_id: memberId, role: { in: ['editor', 'viewer'] } },
-      data: { role },
+    const updatedCount = await this.prisma.$transaction(async (tx) => {
+      const updated = await tx.workspace_members.updateMany({
+        where: { workspace_id: workspaceId, user_id: memberId, role: { in: ['editor', 'viewer'] } },
+        data: { role },
+      });
+      if (!updated.count) return 0;
+      if (role === 'viewer') {
+        await tx.task_assignees.deleteMany({
+          where: { workspace_id: workspaceId, user_id: memberId },
+        });
+      }
+      return updated.count;
     });
-    if (!updated.count) throw new NotFoundException('Member not found');
+    if (!updatedCount) throw new NotFoundException('Member not found');
     await this.gateway.membershipChanged(workspaceId, memberId, role);
     return { id: memberId, role };
   }
@@ -75,12 +109,17 @@ export class WorkspacesService {
   }
 
   async create(userId: string, body: unknown) {
-    const data = parseWorkspace(body);
+    const parsed = parseWorkspace(body, true);
     const workspace = await this.prisma.$transaction(async (transaction) => {
-      const created = await transaction.workspaces.create({ data });
+      const created = await transaction.workspaces.create({
+        data: { name: parsed.name, description: parsed.description },
+      });
       await transaction.workspace_members.create({
         data: { workspace_id: created.id, user_id: userId, role: 'owner' },
       });
+      if (parsed.template !== 'blank') {
+        await seedWorkspaceTemplate(transaction, created.id, userId, parsed.template, parsed.locale);
+      }
       return created;
     });
     return workspaceResult(workspace, 'owner');
@@ -164,6 +203,7 @@ export class WorkspacesService {
       throw new ForbiddenException('Only the owner can delete the workspace');
     }
     await this.prisma.workspaces.delete({ where: { id: workspaceId } });
+    await this.gateway.workspaceDeleted(workspaceId);
     return { success: true };
   }
 
@@ -185,5 +225,51 @@ export class WorkspacesService {
     });
     await this.gateway.membershipChanged(workspaceId, userId, null);
     return { success: true };
+  }
+
+  async transferOwnership(userId: string, workspaceId: string, body: unknown) {
+    if (!body || typeof body !== 'object' || Array.isArray(body)) {
+      throw new BadRequestException('Invalid request body');
+    }
+    const rawTarget = (body as Record<string, unknown>).targetUserId;
+    if (typeof rawTarget !== 'string' || !UUID_RE.test(rawTarget)) {
+      throw new BadRequestException('Invalid targetUserId');
+    }
+    const targetUserId = rawTarget.toLowerCase();
+    if (targetUserId === userId) {
+      throw new BadRequestException('Cannot transfer ownership to yourself');
+    }
+
+    await this.prisma.$transaction(async (tx) => {
+      const callerMembership = await tx.workspace_members.findUnique({
+        where: { workspace_id_user_id: { workspace_id: workspaceId, user_id: userId } },
+        select: { role: true },
+      });
+      if (callerMembership?.role !== 'owner') {
+        throw new ForbiddenException('Only the owner can transfer ownership');
+      }
+
+      const targetMembership = await tx.workspace_members.findUnique({
+        where: { workspace_id_user_id: { workspace_id: workspaceId, user_id: targetUserId } },
+        select: { role: true },
+      });
+      if (!targetMembership) {
+        throw new NotFoundException('Member not found');
+      }
+
+      // Demote current owner before promoting target due to uq_workspace_members_one_owner partial unique index.
+      await tx.workspace_members.update({
+        where: { workspace_id_user_id: { workspace_id: workspaceId, user_id: userId } },
+        data: { role: 'editor' },
+      });
+      await tx.workspace_members.update({
+        where: { workspace_id_user_id: { workspace_id: workspaceId, user_id: targetUserId } },
+        data: { role: 'owner' },
+      });
+    });
+
+    await this.gateway.membershipChanged(workspaceId, userId, 'editor');
+    await this.gateway.membershipChanged(workspaceId, targetUserId, 'owner');
+    return { previousOwnerId: userId, newOwnerId: targetUserId };
   }
 }

@@ -5,6 +5,7 @@ import {
   NotFoundException,
 } from '@nestjs/common';
 import { PrismaService } from '../../infra/prisma/prisma.service';
+import { recordActivity } from '../activity/activity.service';
 import { WorkspaceGateway } from '../realtime/workspace.gateway';
 
 const MAX_CONTENT_LENGTH = 5000;
@@ -66,6 +67,45 @@ export class CommentsService {
     }
 
     return member;
+  }
+
+  private async resolveMentionedUserIds(
+    workspaceId: string,
+    content: string,
+    rawMentionedUserIds?: unknown,
+  ): Promise<string[]> {
+    if (Array.isArray(rawMentionedUserIds)) {
+      const rawIds = rawMentionedUserIds.filter(
+        (id): id is string =>
+          typeof id === 'string' &&
+          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id),
+      );
+      const uniqueIds = Array.from(new Set(rawIds));
+      if (!uniqueIds.length) return [];
+      const members = await this.prisma.workspace_members.findMany({
+        where: { workspace_id: workspaceId, user_id: { in: uniqueIds } },
+        select: { user_id: true },
+      });
+      return members.map((m) => m.user_id);
+    }
+
+    const members = await this.prisma.workspace_members.findMany({
+      where: { workspace_id: workspaceId },
+      include: { users: { select: { id: true, display_name: true } } },
+    });
+
+    members.sort((a, b) => b.users.display_name.length - a.users.display_name.length);
+    const foundUserIds = new Set<string>();
+    for (const m of members) {
+      const name = m.users.display_name.trim();
+      if (!name) continue;
+      const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+      const regex = new RegExp(`@${escaped}(?=[\\s,.:;!?]|$)`, 'gu');
+      if (regex.test(content)) {
+        foundUserIds.add(m.users.id);
+      }
+    }
+    return Array.from(foundUserIds);
   }
 
   async list(userId: string, workspaceId: string, taskId: string) {
@@ -212,47 +252,11 @@ export class CommentsService {
     }
 
     // Resolve mentions
-    let validMentionedUserIds: string[] = [];
-
-    if (Array.isArray(data.mentionedUserIds)) {
-      const rawIds = data.mentionedUserIds.filter(
-        (id): id is string =>
-          typeof id === 'string' &&
-          /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(id),
-      );
-      const uniqueIds = Array.from(new Set(rawIds));
-      if (uniqueIds.length > 0) {
-        const members = await this.prisma.workspace_members.findMany({
-          where: {
-            workspace_id: workspaceId,
-            user_id: { in: uniqueIds },
-          },
-          select: { user_id: true },
-        });
-        validMentionedUserIds = members.map((m) => m.user_id);
-      }
-    } else {
-      // Fallback text matching @DisplayName
-      const members = await this.prisma.workspace_members.findMany({
-        where: { workspace_id: workspaceId },
-        include: { users: { select: { id: true, display_name: true } } },
-      });
-
-      members.sort((a, b) => b.users.display_name.length - a.users.display_name.length);
-      const foundUserIds = new Set<string>();
-
-      for (const m of members) {
-        const name = m.users.display_name.trim();
-        if (name.length > 0) {
-          const escaped = name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-          const regex = new RegExp(`@${escaped}(?=[\\s,.:;!?]|$)`, 'gu');
-          if (regex.test(content)) {
-            foundUserIds.add(m.users.id);
-          }
-        }
-      }
-      validMentionedUserIds = Array.from(foundUserIds);
-    }
+    const validMentionedUserIds = await this.resolveMentionedUserIds(
+      workspaceId,
+      content,
+      data.mentionedUserIds,
+    );
 
     const newComment = await this.prisma.$transaction(async (tx) => {
       const created = await tx.task_comments.create({
@@ -278,6 +282,14 @@ export class CommentsService {
           })),
         });
       }
+
+      await recordActivity(tx, {
+        workspaceId,
+        actorUserId: userId,
+        taskId,
+        taskTitle: task.title,
+        action: 'comment_created',
+      });
 
       return created;
     });
@@ -335,6 +347,7 @@ export class CommentsService {
       },
       include: {
         users: { select: { id: true, display_name: true } },
+        tasks: { select: { title: true } },
         comment_mentions: { select: { mentioned_user_id: true } },
       },
     });
@@ -361,16 +374,63 @@ export class CommentsService {
       throw new BadRequestException(`Content must not exceed ${MAX_CONTENT_LENGTH} characters`);
     }
 
-    const updated = await this.prisma.task_comments.update({
-      where: { id: commentId },
-      data: {
-        content,
-        updated_at: new Date(),
-      },
-      include: {
-        users: { select: { id: true, display_name: true } },
-      },
+    const nextMentionedIds = await this.resolveMentionedUserIds(
+      workspaceId,
+      content,
+      data.mentionedUserIds,
+    );
+    const previousMentionedIds = new Set(comment.comment_mentions.map((m) => m.mentioned_user_id));
+    const newlyAddedMentionIds = nextMentionedIds.filter((id) => !previousMentionedIds.has(id));
+
+    const updated = await this.prisma.$transaction(async (tx) => {
+      const row = await tx.task_comments.update({
+        where: { id: commentId },
+        data: {
+          content,
+          updated_at: new Date(),
+        },
+        include: {
+          users: { select: { id: true, display_name: true } },
+        },
+      });
+
+      await tx.comment_mentions.deleteMany({
+        where: {
+          comment_id: commentId,
+          ...(nextMentionedIds.length > 0 ? { mentioned_user_id: { notIn: nextMentionedIds } } : {}),
+        },
+      });
+
+      if (newlyAddedMentionIds.length > 0) {
+        await tx.comment_mentions.createMany({
+          data: newlyAddedMentionIds.map((mentionedId) => ({
+            comment_id: commentId,
+            workspace_id: workspaceId,
+            mentioned_user_id: mentionedId,
+            is_read: false,
+          })),
+        });
+      }
+
+      return row;
     });
+
+    this.workspaceGateway.broadcastCommentUpdated(workspaceId, updated.task_id, updated.id);
+    for (const mentionedId of newlyAddedMentionIds) {
+      if (mentionedId !== userId) {
+        this.workspaceGateway.sendDirectMention(mentionedId, {
+          commentId: updated.id,
+          workspaceId,
+          taskId: updated.task_id,
+          taskTitle: comment.tasks.title,
+          authorName: updated.users.display_name,
+          contentPreview:
+            updated.content.length > 100
+              ? `${updated.content.slice(0, 100)}...`
+              : updated.content,
+        });
+      }
+    }
 
     return {
       id: updated.id,
@@ -384,7 +444,7 @@ export class CommentsService {
       createdAt: updated.created_at,
       updatedAt: updated.updated_at,
       isDeleted: false,
-      mentionedUserIds: comment.comment_mentions.map((m) => m.mentioned_user_id),
+      mentionedUserIds: nextMentionedIds,
     };
   }
 
@@ -397,7 +457,7 @@ export class CommentsService {
         workspace_id: workspaceId,
         deleted_at: null,
       },
-      select: { id: true, author_user_id: true },
+      select: { id: true, task_id: true, author_user_id: true },
     });
 
     if (!comment) {
@@ -408,10 +468,18 @@ export class CommentsService {
       throw new ForbiddenException('Only author or workspace owner can delete this comment');
     }
 
-    await this.prisma.task_comments.update({
-      where: { id: commentId },
-      data: { deleted_at: new Date() },
+    await this.prisma.$transaction(async (tx) => {
+      await tx.task_comments.update({
+        where: { id: commentId },
+        data: { deleted_at: new Date() },
+      });
+      await tx.comment_mentions.updateMany({
+        where: { comment_id: commentId, is_read: false },
+        data: { is_read: true },
+      });
     });
+
+    this.workspaceGateway.broadcastCommentDeleted(workspaceId, comment.task_id, commentId);
 
     return { success: true };
   }
@@ -425,29 +493,43 @@ export class CommentsService {
     const where = {
       mentioned_user_id: userId,
       workspace_members: { is: { user_id: userId } },
+      task_comments:
+        statusInput === 'unread'
+          ? { deleted_at: null, tasks: { deleted_at: null } }
+          : { tasks: { deleted_at: null } },
       ...(statusInput === 'unread' ? { is_read: false } : {}),
     };
 
-    const mentions = await this.prisma.comment_mentions.findMany({
-      where,
-      orderBy: { created_at: 'desc' },
-      skip: (page - 1) * PAGE_SIZE,
-      take: PAGE_SIZE + 1,
-      include: {
-        task_comments: {
-          select: {
-            id: true,
-            content: true,
-            task_id: true,
-            created_at: true,
-            deleted_at: true,
-            tasks: { select: { id: true, title: true } },
-            users: { select: { id: true, display_name: true } },
+    const [mentions, unreadCount] = await Promise.all([
+      this.prisma.comment_mentions.findMany({
+        where,
+        orderBy: [{ created_at: 'desc' }, { comment_id: 'desc' }],
+        skip: (page - 1) * PAGE_SIZE,
+        take: PAGE_SIZE + 1,
+        include: {
+          task_comments: {
+            select: {
+              id: true,
+              content: true,
+              task_id: true,
+              created_at: true,
+              deleted_at: true,
+              tasks: { select: { id: true, title: true } },
+              users: { select: { id: true, display_name: true } },
+            },
           },
+          workspaces: { select: { id: true, name: true } },
         },
-        workspaces: { select: { id: true, name: true } },
-      },
-    });
+      }),
+      this.prisma.comment_mentions.count({
+        where: {
+          mentioned_user_id: userId,
+          is_read: false,
+          workspace_members: { is: { user_id: userId } },
+          task_comments: { deleted_at: null, tasks: { deleted_at: null } },
+        },
+      }),
+    ]);
 
     const hasNext = mentions.length > PAGE_SIZE;
     const items = mentions.slice(0, PAGE_SIZE).map((m) => ({
@@ -467,36 +549,22 @@ export class CommentsService {
 
     return {
       items,
+      unreadCount,
       nextPage: hasNext ? page + 1 : null,
     };
   }
 
   async markMentionRead(userId: string, commentId: string) {
-    const mention = await this.prisma.comment_mentions.findUnique({
+    const result = await this.prisma.comment_mentions.updateMany({
       where: {
-        comment_id_mentioned_user_id: {
-          comment_id: commentId,
-          mentioned_user_id: userId,
-        },
-      },
-    });
-
-    if (!mention) {
-      throw new NotFoundException('Mention not found');
-    }
-
-    await this.assertMembership(userId, mention.workspace_id, false);
-
-    await this.prisma.comment_mentions.update({
-      where: {
-        comment_id_mentioned_user_id: {
-          comment_id: commentId,
-          mentioned_user_id: userId,
-        },
+        comment_id: commentId,
+        mentioned_user_id: userId,
+        workspace_members: { is: { user_id: userId } },
+        task_comments: { tasks: { deleted_at: null } },
       },
       data: { is_read: true },
     });
-
+    if (!result.count) throw new NotFoundException('Mention not found');
     return { success: true };
   }
 
@@ -506,6 +574,7 @@ export class CommentsService {
         mentioned_user_id: userId,
         is_read: false,
         workspace_members: { is: { user_id: userId } },
+        task_comments: { tasks: { deleted_at: null } },
       },
       data: { is_read: true },
     });
